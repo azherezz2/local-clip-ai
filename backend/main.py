@@ -214,6 +214,8 @@ import time, shutil, asyncio
 _executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='clipper-job')
 with connect() as c:
  c.execute('CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY,name TEXT,path TEXT UNIQUE,size_bytes INTEGER,duration REAL,width INTEGER,height INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+ c.execute('CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+ c.execute('CREATE TABLE IF NOT EXISTS project_videos(project_id TEXT NOT NULL,video_id TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(project_id,video_id),FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,FOREIGN KEY(video_id) REFERENCES videos(id) ON DELETE CASCADE)')
  c.execute('CREATE TABLE IF NOT EXISTS transcripts(video_id TEXT PRIMARY KEY,language TEXT,data TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
  c.execute('CREATE TABLE IF NOT EXISTS highlights(id TEXT PRIMARY KEY,video_id TEXT,title TEXT,start_time REAL,end_time REAL,score REAL,hook_sentence TEXT,reason TEXT)')
  c.execute('CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY,salt TEXT,password_hash TEXT)')
@@ -222,6 +224,8 @@ with connect() as c:
 class RenderRequest(BaseModel): video_id:str; start_time:float; end_time:float; title:str='clip'
 class TranscriptRequest(BaseModel): video_id:str; model_id:str; model_size:str='small'; device:str='cpu'; compute_type:str='int8'; language:str|None=None; cpu_threads:int=4
 class HighlightRequest(BaseModel): video_id:str; count:int=5
+class ProjectCreate(BaseModel): name:str; video_ids:list[str]=[]
+class ProjectRename(BaseModel): name:str
 @app.post('/api/highlights')
 def highlights(req:HighlightRequest):
  if ACTIVE_PROVIDER is None:raise HTTPException(503,'Load a compatible local AI model first')
@@ -297,6 +301,51 @@ async def upload(file:UploadFile=File(...)):
 @app.get('/api/files')
 def list_files():
  with connect() as c:return {'files':[dict(r) for r in c.execute('SELECT id,name,size_bytes,duration,width,height,created_at FROM videos ORDER BY created_at DESC')]}
+def project_payload(c,project):
+ p=dict(project)
+ p['files']=[dict(r) for r in c.execute('SELECT v.id,v.name,v.size_bytes,v.duration,v.width,v.height,v.created_at FROM project_videos pv JOIN videos v ON v.id=pv.video_id WHERE pv.project_id=? ORDER BY pv.created_at DESC',(p['id'],))]
+ return p
+@app.get('/api/projects')
+def list_projects():
+ with connect() as c:return {'projects':[project_payload(c,p) for p in c.execute('SELECT * FROM projects ORDER BY created_at DESC')]}
+@app.post('/api/projects')
+def create_project(payload:ProjectCreate):
+ name=payload.name.strip()
+ if not name:raise HTTPException(400,'Project name is required')
+ pid=str(uuid.uuid4())
+ with connect() as c:
+  for vid in set(payload.video_ids):
+   if not c.execute('SELECT 1 FROM videos WHERE id=?',(vid,)).fetchone():raise HTTPException(404,f'Video {vid} not found')
+  c.execute('INSERT INTO projects(id,name) VALUES(?,?)',(pid,name))
+  c.executemany('INSERT INTO project_videos(project_id,video_id) VALUES(?,?)',[(pid,vid) for vid in set(payload.video_ids)])
+  return project_payload(c,c.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone())
+@app.patch('/api/projects/{pid}')
+def rename_project(pid:str,payload:ProjectRename):
+ name=payload.name.strip()
+ if not name:raise HTTPException(400,'Project name is required')
+ with connect() as c:
+  if not c.execute('SELECT 1 FROM projects WHERE id=?',(pid,)).fetchone():raise HTTPException(404,'Project not found')
+  c.execute('UPDATE projects SET name=? WHERE id=?',(name,pid))
+  return project_payload(c,c.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone())
+@app.post('/api/projects/{pid}/files/{vid}')
+def add_project_file(pid:str,vid:str):
+ with connect() as c:
+  if not c.execute('SELECT 1 FROM projects WHERE id=?',(pid,)).fetchone():raise HTTPException(404,'Project not found')
+  if not c.execute('SELECT 1 FROM videos WHERE id=?',(vid,)).fetchone():raise HTTPException(404,'Video not found')
+  c.execute('INSERT OR IGNORE INTO project_videos(project_id,video_id) VALUES(?,?)',(pid,vid))
+  return project_payload(c,c.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone())
+@app.delete('/api/projects/{pid}/files/{vid}')
+def remove_project_file(pid:str,vid:str):
+ with connect() as c:
+  if not c.execute('SELECT 1 FROM projects WHERE id=?',(pid,)).fetchone():raise HTTPException(404,'Project not found')
+  c.execute('DELETE FROM project_videos WHERE project_id=? AND video_id=?',(pid,vid))
+  return project_payload(c,c.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone())
+@app.delete('/api/projects/{pid}')
+def delete_project(pid:str):
+ with connect() as c:
+  if not c.execute('SELECT 1 FROM projects WHERE id=?',(pid,)).fetchone():raise HTTPException(404,'Project not found')
+  c.execute('DELETE FROM project_videos WHERE project_id=?',(pid,));c.execute('DELETE FROM projects WHERE id=?',(pid,))
+ return {'deleted':True}
 @app.get('/api/files/{vid}/stream')
 def stream(vid:str):
  with connect() as c:r=c.execute('SELECT path,name FROM videos WHERE id=?',(vid,)).fetchone()
@@ -399,7 +448,14 @@ def youtube_meta(req:YouTubeURL):
 @app.post('/api/youtube/download')
 def youtube_download_route(req:YouTubeURL):
  try:
-  meta=youtube_metadata(req.url);dest=Path('./data/projects')/meta['id']/'source';result=youtube_download(req.url,dest);return {'status':'complete','metadata':meta,'media':result}
+  meta=youtube_metadata(req.url);dest=Path('./data/projects')/meta['id']/'source';result=youtube_download(req.url,dest);path=str(Path(result['path']).resolve())
+  with connect() as c:
+   row=c.execute('SELECT id FROM videos WHERE path=?',(path,)).fetchone()
+   if row:video_id=row['id']
+   else:
+    video_id=str(uuid.uuid4());title=Path(meta.get('title') or meta['id']).name
+    c.execute('INSERT INTO videos(id,name,path,size_bytes,duration,width,height) VALUES(?,?,?,?,?,?,?)',(video_id,title,path,result['size_bytes'],result.get('duration'),result.get('width'),result.get('height')))
+  return {'status':'complete','metadata':meta,'media':result,'video_id':video_id}
  except ValueError as e:raise HTTPException(400,str(e))
  except Exception as e:logger.exception('YouTube download failed');raise HTTPException(502,str(e))
 @app.get('/api/config')

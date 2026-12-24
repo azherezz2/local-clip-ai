@@ -225,13 +225,6 @@ Transcription| Faster-Whisper
 AI Models| Hugging Face / PyTorch
 Video Rendering| Remotion / FFmpeg
 
-License
-
-MIT License.
-=======
-Add your chosen project license before public distribution.	
-
-
 ## Automatic local model discovery
 
 Put model folders beneath `models/` (or a directory in `LOCAL_CLIPPER_MODEL_ROOTS`). Startup scans recursively, opening Model Hub and the header refresh rescan immediately, a debounced watchdog rescans after filesystem changes, and a 60-second periodic scan is the fallback. No model is downloaded automatically. The Model Hub lists only installed compatible providers for complete model layouts; incomplete folders show the missing-file reason. Selection is persisted in SQLite while model weights remain lazily unloaded after restart.
@@ -239,7 +232,6 @@ Put model folders beneath `models/` (or a directory in `LOCAL_CLIPPER_MODEL_ROOT
 Recognized layouts include complete Hugging Face config/tokenizer/weight sets, CTranslate2 Faster-Whisper folders, and individual GGUF files when `llama-cpp-python` is installed. Raw `.pt`/`.pth` files are not treated as standalone LLMs; native PyTorch requires a trusted `local_clip_model.py` adapter. TensorRT is not offered as a loadable provider. Model directories are scanned only inside configured roots.
 
 Endpoints: `GET /api/models`, `POST /api/models/scan` (empty body uses configured roots), `GET /api/models/{id}`, `POST /api/models/{id}/select?provider=...`, `POST /api/models/{id}/load`, `POST /api/models/{id}/unload`, and `POST /api/models/{id}/test?prompt=...`. The scanner stores file metadata, estimated size, classification, compatibility, completeness and status in SQLite. Model file size does not guarantee that runtime memory will be sufficient.
->>>>>>> c34fd51 (feat: automatic local model discovery)
 
 
 ## Repository layout and commands
