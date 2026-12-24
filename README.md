@@ -1,312 +1,230 @@
-LOCAL-CLIPPER 🎬
+LOCAL-CLIP-AI
 
-Self-hosted Local AI Video Clipper
+Local AI Video Clipper — Transcribe, Detect Highlights, Edit Clips, and Render Videos Locally.
 
-LOCAL-CLIPPER is a self-hosted AI video clipping platform. It uses local AI models to transcribe videos, detect interesting highlights, edit clips, and render short-form videos using Remotion.
+A local-first AI video clipping application built with React, TypeScript, Python, FastAPI, Faster-Whisper, and Remotion.
 
-Designed for Linux servers, KiosPanel, and CPU-first environments.
+Features
 
-✨ Features
+- Upload and manage video files.
+- Transcribe videos using Faster-Whisper.
+- Detect interesting highlights using local AI models.
+- Preview videos and edit clip timestamps.
+- Render clips using Remotion or FFmpeg.
+- Manage local AI model directories.
+- Monitor background jobs and rendering progress.
+- Responsive dashboard for desktop and mobile.
+- Indonesian and English interface.
 
-- Modern responsive web dashboard.
-- Indonesian and English language support.
-- Local AI Model Manager.
-- Transformers provider.
-- PyTorch provider.
-- Optional TensorRT detection.
-- Faster-Whisper transcription.
-- AI highlight detection.
-- Video upload and management.
-- Clip preview and trimming.
-- Remotion video rendering.
-- Render queue with progress monitoring.
-- SQLite persistence.
-- CPU-first architecture.
+Requirements
 
-🧰 Requirements
+- Linux server
+- Python 3.11 or 3.12
+- Node.js 20+
+- npm
+- FFmpeg and ffprobe
+- Recommended: 10 GB RAM or more for AI workloads, depending on model size.
 
-Dependency| Version
-Python| 3.11 or 3.12
-Node.js| 20+
-npm| Compatible with Node.js
-FFmpeg| Recent version
-ffprobe| Included with FFmpeg
-Git| Recent version
+Step 1: Install System Dependencies
 
-Recommended: Linux server with approximately 10 GB RAM. Actual model requirements depend on model size and configuration.
+Ubuntu / Debian
 
-📥 Installation
+sudo apt update
 
-1. Clone repository
+sudo apt install -y git curl ffmpeg python3 python3-venv python3-pip build-essential
+
+Check FFmpeg:
+
+ffmpeg -version
+
+Check Python:
+
+python3 --version
+
+Check Node.js:
+
+node --version
+
+Check npm:
+
+npm --version
+
+Install Node.js 20+ if it is not already installed.
+
+Step 2: Clone the Repository
 
 git clone https://github.com/azherezz2/local-clip-ai.git
 
-2. Enter project directory
+Enter the project directory:
 
 cd local-clip-ai
 
-3. Install application dependencies
+Step 3: Install Dependencies
+
+Run the Linux installer:
 
 bash scripts/install-linux.sh
 
-4. Create environment configuration
+Create the environment configuration:
 
 cp .env.example .env
 
-Edit configuration:
+Edit configuration if needed:
 
 nano .env
 
-Check the actual environment variable names in ".env.example" before changing paths or limits.
+Step 4: Install Optional AI Dependencies
 
-5. Activate Python environment
+Activate the Python virtual environment:
 
 source .venv/bin/activate
 
-6. Install optional AI dependencies
+Install AI dependencies:
 
 pip install -r requirements-ai.txt
 
-🧠 AI MODEL INSTALLATION
+Step 5: Download AI Models
 
-LOCAL-CLIPPER does not automatically download large AI models. Download models separately and register their local directories in the dashboard.
+Models are downloaded manually and registered in the application. The application does not automatically download model files.
 
-Install Hugging Face CLI
+LLM — Llama 3.2 3B Instruct
 
-pip install -U huggingface_hub
-
-Login to Hugging Face
-
-hf auth login
-
-Create an access token at:
-
-https://huggingface.co/settings/tokens
-
-Do not share your access token.
-
----
-
-1. Llama 3.2 3B Instruct
-
-Model: "meta-llama/Llama-3.2-3B-Instruct"
-
-Model page:
+Hugging Face model:
 
 https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct
 
-Requirements:
+Install Hugging Face CLI:
 
-- Hugging Face account.
-- Accept Meta's model license and access requirements.
-- Valid Hugging Face authentication.
+pip install -U huggingface_hub
 
-Create directory:
+Authenticate with Hugging Face:
+
+hf auth login
+
+Create the model directory:
 
 mkdir -p models/llama-3.2-3b
 
-Download:
+Download the model:
 
 hf download meta-llama/Llama-3.2-3B-Instruct --local-dir ./models/llama-3.2-3b
 
----
+Note: This is a gated model. You must have access and accept the model license on Hugging Face.
 
-2. Faster-Whisper Small
+Speech Recognition — Faster-Whisper Small
 
-Model: "Systran/faster-whisper-small"
-
-Model page:
+Hugging Face model:
 
 https://huggingface.co/Systran/faster-whisper-small
 
-Create directory:
+Create the model directory:
 
 mkdir -p models/whisper-small
 
-Download:
+Download the model:
 
 hf download Systran/faster-whisper-small --local-dir ./models/whisper-small
 
----
+Step 6: Configure Local Models
 
-📂 Model Directory Structure
+Open the application and register your downloaded model directories in the Model Manager.
 
-local-clip-ai/
-├── models/
-│   ├── llama-3.2-3b/
-│   │   ├── config.json
-│   │   ├── tokenizer.json
-│   │   └── model-*.safetensors
-│   │
-│   └── whisper-small/
-│       ├── config.json
-│       ├── model.bin
-│       └── tokenizer.json
-│
-├── media/
-├── backend/
-├── frontend/
-├── scripts/
-└── README.md
+Example directories:
 
-The exact files depend on the downloaded model repository.
+models/
+├── llama-3.2-3b/
+└── whisper-small/
 
-⚙️ AI PROVIDERS
+Available AI integrations depend on the installed dependencies and model compatibility.
 
-Transformers
+- Hugging Face Transformers
+- Native PyTorch adapter
+- Faster-Whisper transcription
 
-- Hugging Face Transformers.
-- AutoTokenizer.
-- AutoModelForCausalLM.
-- Local model loading.
-- CPU inference.
-- Optional CUDA support.
+TensorRT support is not currently available as a working inference adapter.
 
-PyTorch
-
-- Native PyTorch integration.
-- Compatible custom model implementation.
-- CPU and optional CUDA inference.
-- Requires "local_clip_model.py" implementing the project's documented interface.
-
-TensorRT
-
-- Optional NVIDIA acceleration.
-- Requires compatible NVIDIA hardware and software.
-- Engine adapter is not yet available in the current implementation.
-
-Faster-Whisper
-
-- CTranslate2 model format.
-- Local transcription.
-- Indonesian and English speech recognition.
-
-🚀 Start LOCAL-CLIPPER
-
-Activate the virtual environment:
-
-cd ~/local-clip-ai
-source .venv/bin/activate
-
-Start:
+Step 7: Start the Application
 
 bash scripts/start-linux.sh
 
-🌐 Access Dashboard
+Open the dashboard:
 
-Web UI:
-
-http://SERVER_IP:5173
+http://YOUR_SERVER_IP:5173
 
 Backend API:
 
-http://SERVER_IP:8000
+http://YOUR_SERVER_IP:8000
 
 API documentation:
 
-http://SERVER_IP:8000/docs
+http://YOUR_SERVER_IP:8000/docs
 
-Replace "SERVER_IP" with your KiosPanel server address.
+Step 8: Video Clipping Workflow
 
-🎞️ HOW TO USE
+1. Open the dashboard.
+2. Upload a video.
+3. Select a transcription model.
+4. Start transcription.
+5. Generate AI highlights.
+6. Review and adjust clip timestamps.
+7. Preview the selected clips.
+8. Render the final video.
+9. Download the generated MP4.
 
-1. Open LOCAL-CLIPPER dashboard.
-2. Open AI Models or Model Manager.
-3. Add your local Llama model directory.
-4. Select Transformers provider.
-5. Load the model and test inference.
-6. Open Clip Generator.
-7. Upload your source video.
-8. Select the local Faster-Whisper model directory.
-9. Start transcription.
-10. Run AI highlight detection.
-11. Review and edit timestamps.
-12. Open Clip Editor.
-13. Select a video aspect ratio.
-14. Choose an available Remotion composition.
-15. Start rendering.
-16. Download the generated MP4.
+Configuration
 
-📐 VIDEO FORMATS
+The application supports environment configuration through ".env".
 
-Format| Resolution
-Shorts / Reels / TikTok| 720 × 1280
-Full HD Vertical| 1080 × 1920
-Landscape| 1920 × 1080
-Square| 1080 × 1080
+Important settings include:
 
-Actual rendering options depend on the available compositions and current implementation.
+- "LOCAL_CLIPPER_MODEL_ROOTS" — allowed local model directories.
+- "LOCAL_CLIPPER_MEDIA" — media storage directory.
+- "LOCAL_CLIPPER_RENDERER" — rendering backend, including FFmpeg fallback.
 
-🖥️ RESOURCE OPTIMIZATION
+Example:
 
-Recommended for CPU-first servers:
+LOCAL_CLIPPER_RENDERER=ffmpeg
 
-- Render concurrency: 1.
-- Load models only when needed.
-- Avoid loading multiple large models simultaneously.
-- Use smaller Whisper models when memory is limited.
-- Monitor RAM before loading Llama 3.2 3B.
-- Use FFmpeg fallback if Remotion's browser renderer is unavailable.
+Production Build
 
-Llama 3.2 3B can require substantial memory. Do not assume it will fit into every 10 GB server configuration.
+Build the frontend:
 
-🔧 TROUBLESHOOTING
+npm run build
 
-FFmpeg not found
+The production frontend is generated in:
 
-Check:
+dist/
 
-ffmpeg -version
-ffprobe -version
+Configure your web server to serve "dist/" and proxy "/api" and "/ws" to the backend.
 
-Hugging Face authentication error
+Current Limitations
 
-Run:
+Some features are still under development or require additional testing:
 
-hf auth login
-hf auth whoami
+- TensorRT inference adapter is unavailable.
+- Render cancellation and retry are unfinished.
+- First-run administrator authentication is unfinished.
+- Complete caption styling and template controls are unfinished.
+- Full model loading progress is unfinished.
+- SRT download through the UI is unfinished.
+- Remotion rendering requires validation in the target host environment.
+- Some AI dependencies may not install on Android or Termux.
 
-Check that the model access requirements have been accepted.
+Security: Authentication is not yet implemented. Do not expose this application to untrusted networks.
 
-Model not detected
+Tech Stack
 
-Check:
+Component| Technology
+Frontend| React + TypeScript
+Build Tool| Vite
+Styling| Tailwind CSS
+Backend| Python + FastAPI
+Database| SQLite
+Communication| WebSocket
+Transcription| Faster-Whisper
+AI Models| Hugging Face / PyTorch
+Video Rendering| Remotion / FFmpeg
 
-ls -lah models/
+License
 
-Verify the model directory and provider compatibility.
-
-Check RAM
-
-free -h
-
-Check disk usage
-
-df -h
-du -sh models/*
-
-Stop application
-
-Use "CTRL + C" in the terminal running the application.
-
-⚠️ CURRENT LIMITATIONS
-
-Some functionality depends on available hardware, model compatibility, and installed native libraries.
-
-Consult the current source code and project tests for the actual implementation status.
-
-Known limitations in the initial release:
-
-- TensorRT engine adapter unavailable.
-- Authentication not implemented.
-- Some rendering controls remain unfinished.
-- Actual rendering requires a supported browser environment.
-- Some integrations may not have been runtime-tested on every Linux host.
-
-📜 LICENSE
-
-Add the selected project license before public distribution.
-
----
-
-LOCAL-CLIPPER — Your videos. Your models. Your server.
+MIT License.
