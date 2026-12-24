@@ -2,8 +2,9 @@ from fastapi import FastAPI,HTTPException,WebSocket,WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pathlib import Path
-from backend.providers.registry import PROVIDERS
-import sqlite3,uuid,json,os
+from backend.providers.registry import PROVIDERS,provider_availability
+from backend.model_discovery import discover_models
+import sqlite3,uuid,json,os,threading
 try: import psutil
 except ImportError: psutil=None
 DB=Path(os.getenv('LOCAL_CLIPPER_DB','./data/local-clipper.sqlite3'));DB.parent.mkdir(parents=True,exist_ok=True)
@@ -11,53 +12,102 @@ def connect():
  c=sqlite3.connect(DB);c.row_factory=sqlite3.Row;return c
 with connect() as c:
  c.execute("CREATE TABLE IF NOT EXISTS models(id TEXT PRIMARY KEY,name TEXT,path TEXT UNIQUE,format TEXT,size_bytes INTEGER,status TEXT DEFAULT 'discovered',provider TEXT DEFAULT 'transformers')")
+ for col,decl in [('classification','TEXT'),('model_type','TEXT'),('metadata_json','TEXT'),('complete','INTEGER DEFAULT 0'),('providers_json',"TEXT DEFAULT '[]'"),('reason','TEXT')]:
+  if col not in [x[1] for x in c.execute('PRAGMA table_info(models)')]:c.execute(f'ALTER TABLE models ADD COLUMN {col} {decl}')
+ c.execute('CREATE TABLE IF NOT EXISTS model_selection(singleton INTEGER PRIMARY KEY CHECK(singleton=1),model_id TEXT,provider TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
  c.execute('CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,progress INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP)')
  if 'error' not in [x[1] for x in c.execute('PRAGMA table_info(jobs)')]:c.execute('ALTER TABLE jobs ADD COLUMN error TEXT')
-class Scan(BaseModel): path:str
 app=FastAPI(title='LOCAL-CLIPPER API',version='0.1.0');app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['*'],allow_headers=['*'])
 @app.get('/api/health')
-def health(): return {'status':'ok','cpu_percent':psutil.cpu_percent(interval=None) if psutil else None,'memory_percent':psutil.virtual_memory().percent if psutil else None,'active_model':ACTIVE_MODEL_ID if 'ACTIVE_MODEL_ID' in globals() else None,'providers':PROVIDERS}
+def health():
+ mem=psutil.virtual_memory() if psutil else None
+ active=None
+ if globals().get('ACTIVE_MODEL_ID'):
+  with connect() as c:r=c.execute('SELECT name FROM models WHERE id=?',(ACTIVE_MODEL_ID,)).fetchone();active=r['name'] if r else ACTIVE_MODEL_ID
+ return {'status':'ok','cpu_percent':psutil.cpu_percent(interval=None) if psutil else None,'memory_percent':mem.percent if mem else None,'memory_available_bytes':mem.available if mem else None,'memory_used_bytes':mem.used if mem else None,'active_model':active,'active_inference_tasks':ACTIVE_INFERENCE_TASKS if 'ACTIVE_INFERENCE_TASKS' in globals() else 0,'providers':provider_availability()}
+def configured_model_roots():
+ return [Path(x).expanduser().resolve() for x in os.getenv('LOCAL_CLIPPER_MODEL_ROOTS','./models').split(os.pathsep) if x]
+def scan_models(root:Path|None=None):
+ roots=[root.resolve()] if root else configured_model_roots();all_records=[]
+ for base in roots:
+  base.mkdir(parents=True,exist_ok=True)
+  all_records.extend(discover_models(base))
+ changed=False
+ with connect() as c:
+  live=[]
+  for item in all_records:
+   live.append(item['path']);mid=str(uuid.uuid5(uuid.NAMESPACE_URL,item['path']))
+   old=c.execute('SELECT size_bytes,format,metadata_json,status,providers_json,provider FROM models WHERE path=?',(item['path'],)).fetchone()
+   status='loaded' if old and old['status']=='loaded' else item['status']
+   provider=old['provider'] if old else (item['providers'][0] if item['providers'] else '')
+   if provider not in item['providers']:provider=item['providers'][0] if item['providers'] else ''
+   c.execute("INSERT INTO models(id,name,path,format,size_bytes,status,provider,classification,model_type,metadata_json,complete,providers_json,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,format=excluded.format,size_bytes=excluded.size_bytes,status=CASE WHEN models.status='loaded' THEN 'loaded' ELSE excluded.status END,provider=excluded.provider,classification=excluded.classification,model_type=excluded.model_type,metadata_json=excluded.metadata_json,complete=excluded.complete,providers_json=excluded.providers_json,reason=excluded.reason",(mid,item['name'],item['path'],item['format'],item['size_bytes'],status,provider,item['classification'],item['model_type'],json.dumps(item['metadata']),int(item['complete']),json.dumps(item['providers']),item['reason']))
+   changed=changed or old is None or old['size_bytes']!=item['size_bytes'] or old['format']!=item['format'] or old['metadata_json']!=json.dumps(item['metadata']) or old['providers_json']!=json.dumps(item['providers'])
+  for base in roots:
+   prefix=str(base)+os.sep
+   rows=c.execute('SELECT id,path,status FROM models WHERE path=? OR path LIKE ?',(str(base),prefix+'%')).fetchall()
+   for row in rows:
+    if row['path'] not in live and row['status']!='missing':c.execute("UPDATE models SET status='missing',reason='Model files no longer exist' WHERE id=?",(row['id'],));changed=True
+ return {'models':[model_row(x) for x in _model_rows()], 'count':len(all_records),'changed':changed}
+def model_row(row):
+ d=dict(row);d['metadata']=json.loads(d.pop('metadata_json') or '{}');d['providers']=json.loads(d.pop('providers_json') or '[]');d['complete']=bool(d.get('complete'));d['size_human']=f"{d.get('size_bytes',0)/1073741824:.1f} GB" if d.get('size_bytes',0)>=1073741824 else f"{d.get('size_bytes',0)/1048576:.1f} MB";return d
+def _model_rows():
+ with connect() as c:return c.execute('SELECT * FROM models ORDER BY name').fetchall()
 @app.get('/api/models')
 def models():
- with connect() as c: return {'models':[dict(r, size_human=(f"{r['size_bytes']/1073741824:.1f} GB" if r['size_bytes']>=1073741824 else f"{r['size_bytes']/1048576:.1f} MB")) for r in c.execute('SELECT * FROM models ORDER BY name')]}
+ with connect() as c:sel=c.execute('SELECT model_id,provider FROM model_selection WHERE singleton=1').fetchone()
+ return {'models':[model_row(r) for r in _model_rows()],'selected':dict(sel) if sel else None}
+class Scan(BaseModel): path:str|None=None
 @app.post('/api/models/scan')
-def scan(req:Scan):
- root=Path(req.path).expanduser().resolve()
- allowed=[Path(x).expanduser().resolve() for x in os.getenv('LOCAL_CLIPPER_MODEL_ROOTS','./models').split(os.pathsep) if x]
- if not any(root==base or base in root.parents for base in allowed):raise HTTPException(403,'Path is outside configured model roots')
- if not root.is_dir(): raise HTTPException(400,'Server path is not a directory')
- found=[]
- for p in root.iterdir():
-  if not p.is_dir(): continue
-  config=p/'config.json'; weights=any(p.glob('*.safetensors')) or any(p.glob('pytorch_model*.bin')) or any(p.glob('*.engine')) or any(p.glob('*.pt')) or any(p.glob('*.pth'))
-  if not config.exists() and not weights: continue
-  size=sum(x.stat().st_size for x in p.rglob('*') if x.is_file());fmt='TensorRT' if any(p.glob('*.engine')) else ('Transformers' if config.exists() else 'PyTorch')
-  mid=str(uuid.uuid5(uuid.NAMESPACE_URL,str(p.resolve())))
-  with connect() as c: c.execute('INSERT INTO models(id,name,path,format,size_bytes) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,format=excluded.format,size_bytes=excluded.size_bytes',(mid,p.name,str(p.resolve()),fmt,size))
-  found.append({'name':p.name,'path':str(p)})
- return {'found':found,'count':len(found)}
+def scan(req:Scan|None=None):
+ roots=configured_model_roots()
+ if req and req.path:
+  root=Path(req.path).expanduser().resolve()
+  if not any(root==base or base in root.parents for base in roots):raise HTTPException(403,'Path is outside configured model roots')
+  roots=[root]
+ try:return scan_models(roots[0] if len(roots)==1 else None)
+ except PermissionError as e:raise HTTPException(403,f'Model directory permission error: {e}')
+ except OSError as e:raise HTTPException(500,f'Model scan failed: {e}')
+@app.get('/api/models/{mid}')
+def model_details(mid:str):
+ with connect() as c:r=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
+ if not r:raise HTTPException(404,'Model not found')
+ if not Path(r['path']).exists():raise HTTPException(410,'Model directory is no longer available')
+ return model_row(r)
 ACTIVE_PROVIDER=None
 ACTIVE_MODEL_ID=None
+ACTIVE_INFERENCE_TASKS=0
 SELECTED_MODEL_ID=None
+with connect() as c:
+ sel=c.execute('SELECT model_id,provider FROM model_selection WHERE singleton=1').fetchone()
+ if sel:SELECTED_MODEL_ID=sel['model_id']
+ c.execute("UPDATE models SET status=CASE WHEN complete=1 AND providers_json!='[]' THEN 'installed' ELSE 'unsupported' END WHERE status IN ('loaded','loading')")
 @app.get('/api/providers')
-def providers():return {'providers':PROVIDERS}
+def providers():return {'providers':provider_availability()}
 @app.post('/api/models/{mid}/select')
 def select_model(mid:str,provider:str='transformers'):
  global SELECTED_MODEL_ID
- if provider not in ('transformers','pytorch','tensorrt'):raise HTTPException(400,'Unknown provider')
- with connect() as c:r=c.execute('SELECT id FROM models WHERE id=?',(mid,)).fetchone()
+ if provider not in ('transformers','pytorch','Faster-Whisper','llama.cpp'):raise HTTPException(400,'Unknown provider')
+ with connect() as c:r=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
  if not r:raise HTTPException(404,'Model not found')
+ if not Path(r['path']).exists():raise HTTPException(410,'Model directory is no longer available')
+ if provider not in json.loads(r['providers_json'] or '[]'):raise HTTPException(422,f'Provider {provider} is incompatible or unavailable for this model')
  SELECTED_MODEL_ID=mid
- with connect() as c:c.execute('UPDATE models SET provider=? WHERE id=?',(provider,mid))
+ with connect() as c:c.execute('UPDATE models SET provider=? WHERE id=?',(provider,mid));c.execute('INSERT INTO model_selection(singleton,model_id,provider) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET model_id=excluded.model_id,provider=excluded.provider,updated_at=CURRENT_TIMESTAMP',(mid,provider))
  return {'selected':mid,'provider':provider}
 @app.post('/api/models/{mid}/load')
 def load(mid:str,device:str='cpu',dtype:str='auto',context_length:int=2048):
  global ACTIVE_PROVIDER,ACTIVE_MODEL_ID
  with connect() as c: row=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
  if not row:raise HTTPException(404,'Model not found')
+ if not Path(row['path']).exists():raise HTTPException(410,'Model directory is no longer available')
+ if row['provider'] not in json.loads(row['providers_json'] or '[]'):raise HTTPException(422,'No installed compatible provider for this model')
  try:
+  with connect() as c:c.execute("UPDATE models SET status='loading',reason=NULL WHERE id=?",(mid,))
   if ACTIVE_PROVIDER is not None and ACTIVE_MODEL_ID!=mid:
-   ACTIVE_PROVIDER.unload_model();ACTIVE_PROVIDER=None
+   ACTIVE_PROVIDER.unload_model()
+   with connect() as c:c.execute("UPDATE models SET status=CASE WHEN complete=1 AND providers_json!='[]' THEN 'installed' ELSE 'unsupported' END WHERE id=?",(ACTIVE_MODEL_ID,))
+   ACTIVE_PROVIDER=None
   if psutil and row['size_bytes'] and row['size_bytes']>psutil.virtual_memory().available*0.85:raise RuntimeError('Model size exceeds 85% of currently available RAM; free memory or choose a smaller model.')
   if row['provider']=='transformers':
    from backend.providers.transformers_provider import TransformersProvider
@@ -66,33 +116,84 @@ def load(mid:str,device:str='cpu',dtype:str='auto',context_length:int=2048):
   elif row['provider']=='pytorch':
    from backend.providers.pytorch_provider import PyTorchProvider
    provider=PyTorchProvider();provider.load_model(row['path'],device=device)
-  else:raise RuntimeError('TensorRT engine adapter unavailable: TensorRT is optional and not installed/configured.')
+  elif row['provider']=='Faster-Whisper':
+   from backend.providers.faster_whisper_provider import FasterWhisperProvider
+   provider=FasterWhisperProvider();provider.load_model(row['path'],device=device)
+  elif row['provider']=='llama.cpp':
+   from backend.providers.llama_cpp_provider import LlamaCppProvider
+   provider=LlamaCppProvider();provider.load_model(row['path'])
+  else:raise RuntimeError(f"Provider {row['provider']} is unsupported")
   ACTIVE_PROVIDER=provider;ACTIVE_MODEL_ID=mid
   with connect() as c:c.execute("UPDATE models SET status='loaded' WHERE id=?",(mid,))
-  return {'status':'loaded','info':provider.get_model_info()}
- except Exception as e:raise HTTPException(503,str(e))
+  warning=bool(psutil and row['size_bytes'] and row['size_bytes']>psutil.virtual_memory().available*0.7)
+  return {'status':'loaded','info':provider.get_model_info(),'memory_warning':'Model file size is over 70% of currently available RAM; runtime memory use may be higher.' if warning else None}
+ except Exception as e:
+  with connect() as c:c.execute("UPDATE models SET status=CASE WHEN complete=1 AND providers_json!='[]' THEN 'installed' ELSE 'unsupported' END,reason=? WHERE id=?",(str(e)[:500],mid))
+  raise HTTPException(503,str(e))
 @app.post('/api/models/{mid}/unload')
 def unload(mid:str):
  global ACTIVE_PROVIDER,ACTIVE_MODEL_ID
  if ACTIVE_MODEL_ID==mid and ACTIVE_PROVIDER is not None:
   ACTIVE_PROVIDER.unload_model();ACTIVE_PROVIDER=None;ACTIVE_MODEL_ID=None
- with connect() as c:c.execute("UPDATE models SET status='discovered' WHERE id=?",(mid,))
- return {'status':'discovered'}
+ with connect() as c:c.execute("UPDATE models SET status=CASE WHEN complete=1 AND providers_json!='[]' THEN 'installed' ELSE 'unsupported' END WHERE id=?",(mid,))
+ with connect() as c:r=c.execute('SELECT status FROM models WHERE id=?',(mid,)).fetchone()
+ return {'status':r['status'] if r else 'missing'}
 @app.post('/api/models/test-inference')
 def test_inference(prompt:str='Reply with a short confirmation.'):
  if ACTIVE_PROVIDER is None:raise HTTPException(503,'Load a compatible local model first')
  try:return {'text':ACTIVE_PROVIDER.generate(prompt,max_new_tokens=48)}
  except Exception as e:raise HTTPException(503,str(e))
+@app.post('/api/models/{mid}/test')
+def model_test(mid:str,prompt:str='Reply with a short confirmation.'):
+ global ACTIVE_INFERENCE_TASKS
+ if ACTIVE_MODEL_ID!=mid or ACTIVE_PROVIDER is None:raise HTTPException(409,'Load this model before testing inference')
+ if not hasattr(ACTIVE_PROVIDER,'generate'):raise HTTPException(422,'Selected provider supports transcription, not text inference')
+ ACTIVE_INFERENCE_TASKS+=1
+ try:return {'model_id':mid,'text':ACTIVE_PROVIDER.generate(prompt,max_new_tokens=48)}
+ except Exception as e:raise HTTPException(503,f'Inference failed: {e}')
+ finally:ACTIVE_INFERENCE_TASKS=max(0,ACTIVE_INFERENCE_TASKS-1)
 @app.get('/api/jobs')
 def jobs():
  with connect() as c:return {'jobs':[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100')]}
+_model_observer=None
+_model_timer=None
+_model_watch_lock=threading.Lock()
+def _schedule_model_scan(*_args):
+ global _model_timer
+ with _model_watch_lock:
+  if _model_timer:_model_timer.cancel()
+  _model_timer=threading.Timer(2.0,_debounced_model_scan);_model_timer.daemon=True;_model_timer.start()
+def _debounced_model_scan():
+ try:scan_models()
+ except Exception as e:print(f'Filesystem-triggered model scan failed: {e}')
+def start_model_watch():
+ global _model_observer
+ try:
+  from watchdog.events import FileSystemEventHandler
+  from watchdog.observers import Observer
+  class Handler(FileSystemEventHandler):
+   def on_any_event(self,event):_schedule_model_scan()
+  observer=Observer();handler=Handler()
+  for root in configured_model_roots():root.mkdir(parents=True,exist_ok=True);observer.schedule(handler,str(root),recursive=True)
+  observer.daemon=True;observer.start();_model_observer=observer
+ except Exception as e:print(f'Filesystem watcher unavailable; periodic scan remains active: {e}')
+@app.on_event('startup')
+async def model_discovery_startup():
+ try:await asyncio.to_thread(scan_models);start_model_watch()
+ except Exception as e:print(f'Initial model discovery failed: {e}')
+ asyncio.create_task(_periodic_model_scan())
+async def _periodic_model_scan():
+ while True:
+  await asyncio.sleep(int(os.getenv('LOCAL_CLIPPER_MODEL_SCAN_SECONDS','60')))
+  try:await asyncio.to_thread(scan_models)
+  except Exception as e:print(f'Periodic model scan failed: {e}')
 @app.websocket('/ws/progress')
 async def ws_progress(ws:WebSocket):
  await ws.accept()
  try:
   while True:
    with connect() as c: rows=[dict(r) for r in c.execute("SELECT id,kind,status,progress,error FROM jobs ORDER BY created_at DESC LIMIT 100")]
-   await ws.send_text(json.dumps({'type':'jobs','jobs':rows}));await asyncio.sleep(1)
+   await ws.send_text(json.dumps({'type':'jobs','jobs':rows,'models':[model_row(x) for x in _model_rows()]}));await asyncio.sleep(2)
  except (WebSocketDisconnect,RuntimeError):pass
 
 class VideoTask(BaseModel):
@@ -113,7 +214,7 @@ with connect() as c:
  c.execute('CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,username TEXT,created REAL)')
  c.execute("UPDATE jobs SET status='error',error='Process restarted before persisted job arguments were available' WHERE status IN ('queued','running')")
 class RenderRequest(BaseModel): video_id:str; start_time:float; end_time:float; title:str='clip'
-class TranscriptRequest(BaseModel): video_id:str; model_path:str; model_size:str='small'; device:str='cpu'; compute_type:str='int8'; language:str|None=None; cpu_threads:int=4
+class TranscriptRequest(BaseModel): video_id:str; model_id:str; model_size:str='small'; device:str='cpu'; compute_type:str='int8'; language:str|None=None; cpu_threads:int=4
 class HighlightRequest(BaseModel): video_id:str; count:int=5
 @app.post('/api/highlights')
 def highlights(req:HighlightRequest):
@@ -145,14 +246,21 @@ def set_job(jid:str,**kw):
  with connect() as c:
   for k,v in kw.items(): c.execute(f'UPDATE jobs SET {k}=? WHERE id=?',(v,jid))
 def run_transcript(jid,req):
+ global ACTIVE_INFERENCE_TASKS
+ ACTIVE_INFERENCE_TASKS+=1
  set_job(jid,status='running',progress=1)
  try:
   with connect() as c: row=c.execute('SELECT path FROM videos WHERE id=?',(req.video_id,)).fetchone()
   if not row: raise RuntimeError('Video not found')
-  result=transcribe(Path(row['path']),req.model_dump())
+  with connect() as c:model=c.execute('SELECT path,providers_json FROM models WHERE id=?',(req.model_id,)).fetchone()
+  if not model or 'Faster-Whisper' not in json.loads(model['providers_json'] or '[]'):raise RuntimeError('Selected model is not an available Faster-Whisper model')
+  opts=req.model_dump();opts['model_path']=model['path']
+  if ACTIVE_MODEL_ID==req.model_id and ACTIVE_PROVIDER is not None and hasattr(ACTIVE_PROVIDER,'transcribe'):result=ACTIVE_PROVIDER.transcribe(Path(row['path']),req.language)
+  else:result=transcribe(Path(row['path']),opts)
   with connect() as c: c.execute('INSERT OR REPLACE INTO transcripts(video_id,language,data) VALUES(?,?,?)',(req.video_id,result['language'],json.dumps(result)))
   set_job(jid,status='complete',progress=100)
  except Exception as e:set_job(jid,status='error',progress=0,error=str(e)[:2000])
+ finally:ACTIVE_INFERENCE_TASKS=max(0,ACTIVE_INFERENCE_TASKS-1)
 def run_render(jid,req,outname):
  set_job(jid,status='running',progress=1)
  try:
@@ -202,6 +310,9 @@ def delete_file(vid:str):
  return {'deleted':True}
 @app.post('/api/transcription')
 def enqueue_transcript(req:TranscriptRequest):
+ with connect() as c:model=c.execute('SELECT path,providers_json FROM models WHERE id=?',(req.model_id,)).fetchone()
+ if not model:raise HTTPException(404,'Whisper model not found')
+ if 'Faster-Whisper' not in json.loads(model['providers_json'] or '[]'):raise HTTPException(422,'Selected model is not Faster-Whisper compatible or runtime is unavailable')
  jid=str(uuid.uuid4())
  with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'transcription','queued',0))
  _executor.submit(run_transcript,jid,req)
