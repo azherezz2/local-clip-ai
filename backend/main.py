@@ -357,3 +357,26 @@ def retry_job(jid:str):
  with connect() as c:r=c.execute('SELECT kind FROM jobs WHERE id=?',(jid,)).fetchone()
  if not r:raise HTTPException(404,'Job not found')
  raise HTTPException(409,'Retry requires resubmitting the original job options; create a new job from the source video.')
+
+# Optional separate Node.js Transformers.js service; calls are asynchronous and bounded.
+from backend import runtime_client
+@app.get('/api/runtime/status')
+async def runtime_status():
+ try:return await runtime_client.status()
+ except RuntimeError as e:raise HTTPException(503,str(e))
+@app.get('/api/runtime/models')
+async def runtime_models():
+ try:return await runtime_client.models()
+ except RuntimeError as e:raise HTTPException(503,str(e))
+@app.post('/api/runtime/models/{mid}/load')
+async def runtime_load(mid:str,task:str='text-generation'):
+ try:return await runtime_client.load(mid,task)
+ except RuntimeError as e:raise HTTPException(503,str(e))
+@app.post('/api/runtime/models/{mid}/unload')
+async def runtime_unload(mid:str):
+ try:return await runtime_client.unload(mid)
+ except RuntimeError as e:raise HTTPException(503,str(e))
+@app.post('/api/runtime/inference')
+async def runtime_inference(payload:dict):
+ try:return await runtime_client.infer(payload.get('modelId',''),payload.get('task',''),payload.get('input',''))
+ except RuntimeError as e:raise HTTPException(503,str(e))

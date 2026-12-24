@@ -1,0 +1,1 @@
+import {createServer} from './server.js';const port=Number(process.env.RUNTIME_PORT||8001);const server=createServer();server.listen(port,'127.0.0.1',()=>console.log(`Transformers.js runtime listening on 127.0.0.1:${port}`));for(const sig of ['SIGINT','SIGTERM'])process.on(sig as NodeJS.Signals,()=>server.close(()=>process.exit(0)));

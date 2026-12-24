@@ -1,0 +1,2 @@
+import {ModelManager} from './model-manager.js';
+export class InferenceEngine{constructor(private manager:ModelManager){}async run(id:string,task:string,input:string,signal?:AbortSignal){if(signal?.aborted)throw new Error('Request cancelled');const pipe=this.manager.getPipeline(id);const start=Date.now();const result=await pipe(input,{signal});return{result,elapsedMs:Date.now()-start,task,modelId:id,device:'cpu'}}}

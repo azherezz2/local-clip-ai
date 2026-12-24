@@ -6,7 +6,11 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "runtime:install": "npm --prefix runtime install",
+    "runtime:dev": "npm --prefix runtime run dev",
+    "runtime:build": "npm --prefix runtime run build",
+    "runtime:test": "npm --prefix runtime test"
   },
   "dependencies": {
     "framer-motion": "^12.6.2",
