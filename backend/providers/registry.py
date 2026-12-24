@@ -15,3 +15,9 @@ def provider_availability():
  for name in ('faster_whisper','llama_cpp'):
   result[name]={'available':find_spec(name) is not None,'selected':False,'note':'Separate media/model provider'}
  return result
+
+# Compatibility metadata consumed by the existing Model Hub/API.
+PROVIDERS={
+ 'transformers_js':{'package':'@huggingface/transformers','class':'Transformers.js Node runtime','available':True,'note':'Requires the separate local Node runtime health check.'},
+ 'pytorch':{'package':'torch + transformers','class':'Transformers/PyTorch','available':find_spec('torch') is not None and find_spec('transformers') is not None,'note':'Python local model runtime.'},
+}
