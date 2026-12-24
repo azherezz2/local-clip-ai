@@ -1,0 +1,248 @@
+from fastapi import FastAPI,HTTPException,WebSocket,WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from pathlib import Path
+from backend.providers.registry import PROVIDERS
+import sqlite3,uuid,json,os
+try: import psutil
+except ImportError: psutil=None
+DB=Path(os.getenv('LOCAL_CLIPPER_DB','./data/local-clipper.sqlite3'));DB.parent.mkdir(parents=True,exist_ok=True)
+def connect():
+ c=sqlite3.connect(DB);c.row_factory=sqlite3.Row;return c
+with connect() as c:
+ c.execute("CREATE TABLE IF NOT EXISTS models(id TEXT PRIMARY KEY,name TEXT,path TEXT UNIQUE,format TEXT,size_bytes INTEGER,status TEXT DEFAULT 'discovered',provider TEXT DEFAULT 'transformers')")
+ c.execute('CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,progress INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+ if 'error' not in [x[1] for x in c.execute('PRAGMA table_info(jobs)')]:c.execute('ALTER TABLE jobs ADD COLUMN error TEXT')
+class Scan(BaseModel): path:str
+app=FastAPI(title='LOCAL-CLIPPER API',version='0.1.0');app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['*'],allow_headers=['*'])
+@app.get('/api/health')
+def health(): return {'status':'ok','cpu_percent':psutil.cpu_percent(interval=None) if psutil else None,'memory_percent':psutil.virtual_memory().percent if psutil else None,'active_model':ACTIVE_MODEL_ID if 'ACTIVE_MODEL_ID' in globals() else None,'providers':PROVIDERS}
+@app.get('/api/models')
+def models():
+ with connect() as c: return {'models':[dict(r, size_human=(f"{r['size_bytes']/1073741824:.1f} GB" if r['size_bytes']>=1073741824 else f"{r['size_bytes']/1048576:.1f} MB")) for r in c.execute('SELECT * FROM models ORDER BY name')]}
+@app.post('/api/models/scan')
+def scan(req:Scan):
+ root=Path(req.path).expanduser().resolve()
+ allowed=[Path(x).expanduser().resolve() for x in os.getenv('LOCAL_CLIPPER_MODEL_ROOTS','./models').split(os.pathsep) if x]
+ if not any(root==base or base in root.parents for base in allowed):raise HTTPException(403,'Path is outside configured model roots')
+ if not root.is_dir(): raise HTTPException(400,'Server path is not a directory')
+ found=[]
+ for p in root.iterdir():
+  if not p.is_dir(): continue
+  config=p/'config.json'; weights=any(p.glob('*.safetensors')) or any(p.glob('pytorch_model*.bin')) or any(p.glob('*.engine')) or any(p.glob('*.pt')) or any(p.glob('*.pth'))
+  if not config.exists() and not weights: continue
+  size=sum(x.stat().st_size for x in p.rglob('*') if x.is_file());fmt='TensorRT' if any(p.glob('*.engine')) else ('Transformers' if config.exists() else 'PyTorch')
+  mid=str(uuid.uuid5(uuid.NAMESPACE_URL,str(p.resolve())))
+  with connect() as c: c.execute('INSERT INTO models(id,name,path,format,size_bytes) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,format=excluded.format,size_bytes=excluded.size_bytes',(mid,p.name,str(p.resolve()),fmt,size))
+  found.append({'name':p.name,'path':str(p)})
+ return {'found':found,'count':len(found)}
+ACTIVE_PROVIDER=None
+ACTIVE_MODEL_ID=None
+SELECTED_MODEL_ID=None
+@app.get('/api/providers')
+def providers():return {'providers':PROVIDERS}
+@app.post('/api/models/{mid}/select')
+def select_model(mid:str,provider:str='transformers'):
+ global SELECTED_MODEL_ID
+ if provider not in ('transformers','pytorch','tensorrt'):raise HTTPException(400,'Unknown provider')
+ with connect() as c:r=c.execute('SELECT id FROM models WHERE id=?',(mid,)).fetchone()
+ if not r:raise HTTPException(404,'Model not found')
+ SELECTED_MODEL_ID=mid
+ with connect() as c:c.execute('UPDATE models SET provider=? WHERE id=?',(provider,mid))
+ return {'selected':mid,'provider':provider}
+@app.post('/api/models/{mid}/load')
+def load(mid:str,device:str='cpu',dtype:str='auto',context_length:int=2048):
+ global ACTIVE_PROVIDER,ACTIVE_MODEL_ID
+ with connect() as c: row=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
+ if not row:raise HTTPException(404,'Model not found')
+ try:
+  if ACTIVE_PROVIDER is not None and ACTIVE_MODEL_ID!=mid:
+   ACTIVE_PROVIDER.unload_model();ACTIVE_PROVIDER=None
+  if psutil and row['size_bytes'] and row['size_bytes']>psutil.virtual_memory().available*0.85:raise RuntimeError('Model size exceeds 85% of currently available RAM; free memory or choose a smaller model.')
+  if row['provider']=='transformers':
+   from backend.providers.transformers_provider import TransformersProvider
+   provider=ACTIVE_PROVIDER if isinstance(ACTIVE_PROVIDER,TransformersProvider) else TransformersProvider()
+   provider.load_model(row['path'],device=device,dtype=dtype,context_length=context_length)
+  elif row['provider']=='pytorch':
+   from backend.providers.pytorch_provider import PyTorchProvider
+   provider=PyTorchProvider();provider.load_model(row['path'],device=device)
+  else:raise RuntimeError('TensorRT engine adapter unavailable: TensorRT is optional and not installed/configured.')
+  ACTIVE_PROVIDER=provider;ACTIVE_MODEL_ID=mid
+  with connect() as c:c.execute("UPDATE models SET status='loaded' WHERE id=?",(mid,))
+  return {'status':'loaded','info':provider.get_model_info()}
+ except Exception as e:raise HTTPException(503,str(e))
+@app.post('/api/models/{mid}/unload')
+def unload(mid:str):
+ global ACTIVE_PROVIDER,ACTIVE_MODEL_ID
+ if ACTIVE_MODEL_ID==mid and ACTIVE_PROVIDER is not None:
+  ACTIVE_PROVIDER.unload_model();ACTIVE_PROVIDER=None;ACTIVE_MODEL_ID=None
+ with connect() as c:c.execute("UPDATE models SET status='discovered' WHERE id=?",(mid,))
+ return {'status':'discovered'}
+@app.post('/api/models/test-inference')
+def test_inference(prompt:str='Reply with a short confirmation.'):
+ if ACTIVE_PROVIDER is None:raise HTTPException(503,'Load a compatible local model first')
+ try:return {'text':ACTIVE_PROVIDER.generate(prompt,max_new_tokens=48)}
+ except Exception as e:raise HTTPException(503,str(e))
+@app.get('/api/jobs')
+def jobs():
+ with connect() as c:return {'jobs':[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100')]}
+@app.websocket('/ws/progress')
+async def ws_progress(ws:WebSocket):
+ await ws.accept()
+ try:
+  while True:
+   with connect() as c: rows=[dict(r) for r in c.execute("SELECT id,kind,status,progress,error FROM jobs ORDER BY created_at DESC LIMIT 100")]
+   await ws.send_text(json.dumps({'type':'jobs','jobs':rows}));await asyncio.sleep(1)
+ except (WebSocketDisconnect,RuntimeError):pass
+
+class VideoTask(BaseModel):
+ path:str
+ language:str='id'
+# Persistent local media endpoints and single-worker job queue.
+from fastapi import UploadFile,File
+from fastapi.responses import FileResponse
+from concurrent.futures import ThreadPoolExecutor
+from backend.services import ROOT,VIDEO_EXTENSIONS,safe_media_path,probe,transcribe,render_cut,render_remotion,validate_highlights
+import time, shutil, asyncio
+_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='clipper-job')
+with connect() as c:
+ c.execute('CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY,name TEXT,path TEXT UNIQUE,size_bytes INTEGER,duration REAL,width INTEGER,height INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+ c.execute('CREATE TABLE IF NOT EXISTS transcripts(video_id TEXT PRIMARY KEY,language TEXT,data TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+ c.execute('CREATE TABLE IF NOT EXISTS highlights(id TEXT PRIMARY KEY,video_id TEXT,title TEXT,start_time REAL,end_time REAL,score REAL,hook_sentence TEXT,reason TEXT)')
+ c.execute('CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY,salt TEXT,password_hash TEXT)')
+ c.execute('CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,username TEXT,created REAL)')
+ c.execute("UPDATE jobs SET status='error',error='Process restarted before persisted job arguments were available' WHERE status IN ('queued','running')")
+class RenderRequest(BaseModel): video_id:str; start_time:float; end_time:float; title:str='clip'
+class TranscriptRequest(BaseModel): video_id:str; model_path:str; model_size:str='small'; device:str='cpu'; compute_type:str='int8'; language:str|None=None; cpu_threads:int=4
+class HighlightRequest(BaseModel): video_id:str; count:int=5
+@app.post('/api/highlights')
+def highlights(req:HighlightRequest):
+ if ACTIVE_PROVIDER is None:raise HTTPException(503,'Load a compatible local AI model first')
+ if req.count<1 or req.count>20:raise HTTPException(400,'count must be from 1 to 20')
+ with connect() as c:
+  tr=c.execute('SELECT data FROM transcripts WHERE video_id=?',(req.video_id,)).fetchone();vid=c.execute('SELECT duration FROM videos WHERE id=?',(req.video_id,)).fetchone()
+ if not tr or not vid:raise HTTPException(404,'Transcribe this video first')
+ duration=float(vid['duration'] or 0);segments=json.loads(tr['data']).get('segments',[])
+ text='\n'.join(f"[{x['start']:.2f}-{x['end']:.2f}] {x['text']}" for x in segments)
+ prompt=('Select up to '+str(req.count)+' genuinely engaging video highlights from this timestamped transcript. Return ONLY JSON with highlights array; each item requires title,start_time,end_time,score (1-10),hook_sentence,reason. Timestamp numbers are seconds and must fit transcript.\nTRANSCRIPT:\n'+text[:18000])
+ result=None
+ for attempt in range(2):
+  raw=ACTIVE_PROVIDER.generate(prompt+('\nCorrect prior output to valid requested JSON.' if attempt else ''),max_new_tokens=1200)
+  try:
+   a=raw.find('{');b=raw.rfind('}')+1;payload=json.loads(raw[a:b]);items=payload['highlights']
+   result=validate_highlights(items,duration,req.count);break
+  except (ValueError,KeyError,TypeError,json.JSONDecodeError):continue
+ if result is None:raise HTTPException(502,'Local model did not return valid highlight JSON after retry')
+ dedup=result
+ with connect() as c:
+  c.execute('DELETE FROM highlights WHERE video_id=?',(req.video_id,))
+  for x in dedup:c.execute('INSERT INTO highlights VALUES(?,?,?,?,?,?,?,?)',(str(uuid.uuid4()),req.video_id,x['title'],x['start_time'],x['end_time'],x['score'],x['hook_sentence'],x['reason']))
+ return {'highlights':dedup}
+@app.get('/api/files/{vid}/highlights')
+def list_highlights(vid:str):
+ with connect() as c:return {'highlights':[dict(x) for x in c.execute('SELECT * FROM highlights WHERE video_id=? ORDER BY score DESC',(vid,))]}
+def set_job(jid:str,**kw):
+ with connect() as c:
+  for k,v in kw.items(): c.execute(f'UPDATE jobs SET {k}=? WHERE id=?',(v,jid))
+def run_transcript(jid,req):
+ set_job(jid,status='running',progress=1)
+ try:
+  with connect() as c: row=c.execute('SELECT path FROM videos WHERE id=?',(req.video_id,)).fetchone()
+  if not row: raise RuntimeError('Video not found')
+  result=transcribe(Path(row['path']),req.model_dump())
+  with connect() as c: c.execute('INSERT OR REPLACE INTO transcripts(video_id,language,data) VALUES(?,?,?)',(req.video_id,result['language'],json.dumps(result)))
+  set_job(jid,status='complete',progress=100)
+ except Exception as e:set_job(jid,status='error',progress=0,error=str(e)[:2000])
+def run_render(jid,req,outname):
+ set_job(jid,status='running',progress=1)
+ try:
+  with connect() as c: row=c.execute('SELECT path,duration FROM videos WHERE id=?',(req.video_id,)).fetchone()
+  if not row: raise RuntimeError('Video not found')
+  if req.end_time>(row['duration'] or 0): raise ValueError('Clip exceeds source duration')
+  renderer=os.getenv('LOCAL_CLIPPER_RENDERER','remotion')
+  if renderer=='ffmpeg':render_cut(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time)
+  else:render_remotion(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time)
+  set_job(jid,status='complete',progress=100)
+ except Exception as e:set_job(jid,status='error',progress=0,error=str(e)[:2000])
+@app.post('/api/files/upload')
+async def upload(file:UploadFile=File(...)):
+ suffix=Path(file.filename or '').suffix.lower()
+ if suffix not in VIDEO_EXTENSIONS: raise HTTPException(415,'Unsupported video type')
+ vid=str(uuid.uuid4()); dest=safe_media_path(vid+suffix); size=0
+ try:
+  with dest.open('wb') as f:
+   while chunk:=await file.read(1024*1024):
+    size+=len(chunk)
+    if size>20*1024**3: raise HTTPException(413,'Upload exceeds 20 GiB limit')
+    f.write(chunk)
+  meta=probe(dest)
+  with connect() as c: c.execute('INSERT INTO videos(id,name,path,size_bytes,duration,width,height) VALUES(?,?,?,?,?,?,?)',(vid,Path(file.filename).name,str(dest),size,meta['duration'],meta['width'],meta['height']))
+  return {'id':vid,'name':Path(file.filename).name,'size_bytes':size,**meta}
+ except Exception:
+  dest.unlink(missing_ok=True);raise
+@app.get('/api/files')
+def list_files():
+ with connect() as c:return {'files':[dict(r) for r in c.execute('SELECT id,name,size_bytes,duration,width,height,created_at FROM videos ORDER BY created_at DESC')]}
+@app.get('/api/files/{vid}/stream')
+def stream(vid:str):
+ with connect() as c:r=c.execute('SELECT path,name FROM videos WHERE id=?',(vid,)).fetchone()
+ if not r: raise HTTPException(404,'Video not found')
+ return FileResponse(r['path'],filename=r['name'])
+@app.patch('/api/files/{vid}')
+def rename(vid:str,name:str):
+ if not Path(name).name or Path(name).name!=name:raise HTTPException(400,'Invalid filename')
+ with connect() as c:c.execute('UPDATE videos SET name=? WHERE id=?',(name,vid))
+ return {'ok':True}
+@app.delete('/api/files/{vid}')
+def delete_file(vid:str):
+ with connect() as c:r=c.execute('SELECT path FROM videos WHERE id=?',(vid,)).fetchone()
+ if not r:raise HTTPException(404,'Video not found')
+ Path(r['path']).unlink(missing_ok=True)
+ with connect() as c:c.execute('DELETE FROM videos WHERE id=?',(vid,));c.execute('DELETE FROM transcripts WHERE video_id=?',(vid,));c.execute('DELETE FROM highlights WHERE video_id=?',(vid,))
+ return {'deleted':True}
+@app.post('/api/transcription')
+def enqueue_transcript(req:TranscriptRequest):
+ jid=str(uuid.uuid4())
+ with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'transcription','queued',0))
+ _executor.submit(run_transcript,jid,req)
+ return {'id':jid,'status':'queued'}
+@app.get('/api/files/{vid}/transcript')
+def get_transcript(vid:str):
+ with connect() as c:r=c.execute('SELECT language,data FROM transcripts WHERE video_id=?',(vid,)).fetchone()
+ if not r:raise HTTPException(404,'Transcript not available')
+ return json.loads(r['data'])
+@app.post('/api/render')
+def enqueue_render(req:RenderRequest):
+ if req.start_time<0 or req.end_time<=req.start_time:raise HTTPException(400,'Invalid clip timestamps')
+ jid=str(uuid.uuid4());outname=f'{jid}.mp4'
+ with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'render','queued',0))
+ _executor.submit(run_render,jid,req,outname)
+ return {'id':jid,'status':'queued','output':outname}
+@app.get('/api/jobs/{jid}')
+def job_detail(jid:str):
+ with connect() as c:r=c.execute('SELECT * FROM jobs WHERE id=?',(jid,)).fetchone()
+ if not r:raise HTTPException(404,'Job not found')
+ return dict(r)
+@app.get('/api/storage')
+def storage():
+ total=sum(x.stat().st_size for x in ROOT.iterdir() if x.is_file());return {'media_bytes':total,'media_path':'managed media directory'}
+
+@app.get('/api/files/{vid}/transcript.srt')
+def transcript_srt(vid:str):
+ with connect() as c:r=c.execute('SELECT data FROM transcripts WHERE video_id=?',(vid,)).fetchone()
+ if not r:raise HTTPException(404,'Transcript not available')
+ def stamp(t):
+  ms=round(float(t)*1000);h,ms=divmod(ms,3600000);m,ms=divmod(ms,60000);sec,ms=divmod(ms,1000);return f'{h:02}:{m:02}:{sec:02},{ms:03}'
+ rows=json.loads(r['data'])['segments'];body='\n\n'.join(f"{i}\n{stamp(x['start'])} --> {stamp(x['end'])}\n{x['text']}" for i,x in enumerate(rows,1))+'\n'
+ from fastapi.responses import Response
+ return Response(body,media_type='application/x-subrip',headers={'Content-Disposition':f'attachment; filename="{vid}.srt"'})
+@app.get('/api/jobs/{jid}/download')
+def download_job(jid:str):
+ path=safe_media_path(jid+'.mp4')
+ if not path.is_file():raise HTTPException(404,'Completed output not found')
+ return FileResponse(path,media_type='video/mp4',filename=jid+'.mp4')
+@app.post('/api/jobs/{jid}/retry')
+def retry_job(jid:str):
+ with connect() as c:r=c.execute('SELECT kind FROM jobs WHERE id=?',(jid,)).fetchone()
+ if not r:raise HTTPException(404,'Job not found')
+ raise HTTPException(409,'Retry requires resubmitting the original job options; create a new job from the source video.')

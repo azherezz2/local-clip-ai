@@ -1,0 +1,17 @@
+import tempfile,unittest
+from pathlib import Path
+from backend.services import safe_media_path,validate_highlights,VIDEO_EXTENSIONS
+from backend.providers.registry import PROVIDERS
+class ServiceTests(unittest.TestCase):
+ def test_highlight_timestamps_are_clamped_and_ordered(self):
+  got=validate_highlights([{'title':'ok','start_time':-3,'end_time':200,'score':12},{'start_time':4,'end_time':4,'score':4}],100,5)
+  self.assertEqual(len(got),1);self.assertEqual(got[0]['start_time'],0);self.assertEqual(got[0]['end_time'],100);self.assertEqual(got[0]['score'],10)
+ def test_highlights_remove_duplicates_and_limit(self):
+  xs=[{'title':str(i),'start_time':0,'end_time':10,'score':i+1} for i in range(5)]
+  got=validate_highlights(xs,20,2);self.assertEqual(len(got),1);self.assertEqual(got[0]['title'],'4')
+ def test_media_path_blocks_traversal(self):
+  with self.assertRaises(ValueError):safe_media_path('../secret')
+ def test_provider_registry_reports_all(self):
+  self.assertEqual(set(PROVIDERS),{'transformers','pytorch','tensorrt'});self.assertIn('available',PROVIDERS['tensorrt'])
+ def test_upload_extensions(self):self.assertIn('.mp4',VIDEO_EXTENSIONS);self.assertNotIn('.exe',VIDEO_EXTENSIONS)
+if __name__=='__main__':unittest.main()

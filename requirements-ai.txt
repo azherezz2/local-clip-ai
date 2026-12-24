@@ -1,0 +1,5 @@
+# Install on supported Linux/Python versions only. These packages are optional and never download models.
+transformers>=4.45,<5
+torch>=2.4
+faster-whisper>=1.1,<2
+# TensorRT is installed separately from NVIDIA packages when supported.
