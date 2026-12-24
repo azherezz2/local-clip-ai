@@ -31,7 +31,7 @@ Installation
 
 Clone the repository:
 
-git clone https://github.com/YOUR_USERNAME/local-clipper.git
+git clone https://github.com/azherezz2/local-clipper.git
 cd local-clipper
 
 Install dependencies:
