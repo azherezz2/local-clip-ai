@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -f .env ]]; then set -a; . ./.env; set +a; fi
-PYTHON_BIN="${PYTHON_BIN:-.venv/bin/python}"
-if [[ ! -x "$PYTHON_BIN" ]]; then echo "Python environment not found at $PYTHON_BIN. Run npm install:all / install the Python requirements first." >&2; exit 1; fi
+PYTHON_BIN="${PYTHON_BIN:-python}"
+if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then echo "Python executable not found: $PYTHON_BIN" >&2; exit 1; fi
 API_HOST="${API_HOST:-0.0.0.0}"
 API_PORT="${API_PORT:-8000}"
 WEB_HOST="${WEB_HOST:-0.0.0.0}"
