@@ -31,33 +31,33 @@ Installation
 
 Clone the repository:
 
-git clone https://github.com/azherezz2/local-clipper.git
-cd local-clipper
+``git clone https://github.com/azherezz2/local-clipper.git
+cd local-clipper``
 
 Install dependencies:
 
-bash scripts/install-linux.sh
+``bash scripts/install-linux.sh``
 
 Configure environment:
 
-cp .env.example .env
+``cp .env.example .env``
 
 Create Python environment if not already created:
-
+``
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-npm install
+npm install``
 
 AI Model Installation
 
 Models are not downloaded automatically.
 
 Create model directories:
-
+``
 mkdir -p models/llama-3.2-3b
 mkdir -p models/whisper-small
-
+``
 1. Llama 3.2 3B Instruct
 
 Hugging Face:
@@ -71,27 +71,27 @@ Requirements:
 
 Install download utility:
 
-pip install -U huggingface_hub
+``pip install -U huggingface_hub``
 
 Authenticate:
 
-hf auth login
+``hf auth login``
 
 Download:
-
+``
 hf download meta-llama/Llama-3.2-3B-Instruct \
   --local-dir ./models/llama-3.2-3b
-
+``
 2. Faster-Whisper Small
 
 Hugging Face:
 https://huggingface.co/Systran/faster-whisper-small
 
 Download:
-
+``
 hf download Systran/faster-whisper-small \
   --local-dir ./models/whisper-small
-
+``
 Model Providers
 
 Transformers
@@ -121,29 +121,29 @@ models/llama-3.2-3b
 models/whisper-small
 
 Check model storage:
-
+``
 du -sh models/*
-
+``
 WARNING: Large models may exceed available system RAM. Check memory requirements before loading.
 
 Run Application
 
 Start:
-
+`
 bash scripts/start-linux.sh
-
+`
 Web UI:
-
+`
 http://SERVER_IP:5173
-
+`
 API:
-
+`
 http://SERVER_IP:8000
-
+`
 API documentation:
-
+`
 http://SERVER_IP:8000/docs
-
+`
 Video Workflow
 
 1. Open the dashboard.
