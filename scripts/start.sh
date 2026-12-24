@@ -17,4 +17,4 @@ npm --prefix frontend run dev -- --host "$WEB_HOST" --port "$WEB_PORT" &
 web_pid=$!
 cleanup(){ kill "$api_pid" "$web_pid" 2>/dev/null || true; wait "$api_pid" "$web_pid" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
-wait -n "$api_pid" "$web_pid"
+wait "$web_pid"
