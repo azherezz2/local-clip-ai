@@ -1,37 +1,17 @@
 {
-  "name": "local-clipper",
+  "name": "local-clip-ai",
   "private": true,
-  "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview --host 0.0.0.0",
+    "install:all": "npm --prefix frontend ci && npm --prefix runtime install",
+    "dev": "npm run frontend",
+    "frontend": "npm --prefix frontend run dev",
+    "backend": ".venv/bin/uvicorn backend.main:app --host ${API_HOST:-0.0.0.0} --port ${API_PORT:-8000} --reload",
+    "build": "npm --prefix frontend run build",
     "runtime:install": "npm --prefix runtime install",
     "runtime:dev": "npm --prefix runtime run dev",
     "runtime:build": "npm --prefix runtime run build",
-    "runtime:test": "npm --prefix runtime test"
-  },
-  "dependencies": {
-    "framer-motion": "^12.6.2",
-    "i18next": "^24.2.3",
-    "lucide-react": "^0.468.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-i18next": "^15.4.1",
-    "remotion": "^4.0.287",
-    "@remotion/renderer": "^4.0.287",
-    "@remotion/media": "^4.0.287",
-    "@remotion/cli": "^4.0.287"
-  },
-  "devDependencies": {
-    "@types/react": "^18.3.18",
-    "@types/react-dom": "^18.3.5",
-    "@vitejs/plugin-react": "^4.3.4",
-    "autoprefixer": "^10.4.20",
-    "postcss": "^8.5.1",
-    "tailwindcss": "^3.4.17",
-    "typescript": "~5.7.2",
-    "vite": "^6.0.7"
+    "runtime:test": "npm --prefix runtime test",
+    "start": "bash scripts/start.sh"
   }
 }

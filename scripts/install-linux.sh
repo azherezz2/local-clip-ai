@@ -8,6 +8,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-npm ci
+npm --prefix frontend ci
+npm --prefix runtime install
 mkdir -p data/media models
 echo 'Base installation complete. Optional AI dependencies: pip install -r requirements-ai.txt'

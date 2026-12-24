@@ -1,15 +1,17 @@
+"""Runtime provider discovery and explicit environment selection."""
+import os
 from importlib.util import find_spec
-PROVIDERS={
- 'transformers':{'package':'transformers','class':'AutoModelForCausalLM + AutoTokenizer','available':bool(find_spec('transformers')),'note':'Local Hugging Face config and weights required; no downloads.'},
- 'pytorch':{'package':'torch','class':'torch','available':bool(find_spec('torch')),'note':'Requires a compatible local model implementation; does not load arbitrary state dicts.'},
- 'tensorrt':{'package':'tensorrt','class':'TensorRT engine runtime','available':bool(find_spec('tensorrt')),'note':'Optional CUDA/TensorRT engine; unavailable gracefully on CPU-only systems.'}}
-# Resolved at startup and again by model discovery: availability is runtime evidence.
+from pathlib import Path
+AI_PROVIDER=os.getenv('AI_PROVIDER','transformers_js').strip().lower()
+SUPPORTED={'transformers_js','pytorch'}
+def validate_provider(name=None):
+ name=(name or AI_PROVIDER).strip().lower()
+ if name not in SUPPORTED:raise ValueError(f'Invalid AI_PROVIDER {name!r}; choose transformers_js or pytorch')
+ return name
 def provider_availability():
- result={k:v for k,v in PROVIDERS.items() if k!='tensorrt'}
- try: import faster_whisper  # noqa: F401
- except Exception: pass
- else: result['faster-whisper']={'package':'faster-whisper','available':True,'note':'CTranslate2 model directories only'}
- try: import llama_cpp  # noqa: F401
- except Exception:pass
- else: result['llama.cpp']={'package':'llama-cpp-python','available':True,'note':'GGUF files only'}
+ try: node=bool(find_spec('httpx'))
+ except Exception:node=False
+ result={'transformers_js':{'available':node,'selected':AI_PROVIDER=='transformers_js','runtime_url':os.getenv('TRANSFORMERS_RUNTIME_URL','http://127.0.0.1:8001'),'note':'Separate Node.js Transformers.js runtime; requires runtime health check'},'pytorch':{'available':find_spec('torch') is not None and find_spec('transformers') is not None,'selected':AI_PROVIDER=='pytorch','note':'Requires torch and transformers Python packages'}}
+ for name in ('faster_whisper','llama_cpp'):
+  result[name]={'available':find_spec(name) is not None,'selected':False,'note':'Separate media/model provider'}
  return result

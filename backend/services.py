@@ -45,7 +45,7 @@ def render_remotion(source:Path,out:Path,start:float,end:float,ratio='9:16')->No
     """Render a real source clip through the bundled Remotion composition."""
     import json, subprocess, tempfile
     root=Path(__file__).resolve().parents[1]
-    cli=root/'node_modules'/'@remotion'/'cli'/'remotion-cli.js'
+    cli=root/'frontend'/'node_modules'/'@remotion'/'cli'/'remotion-cli.js'
     if not cli.is_file():raise RuntimeError('Remotion CLI is not installed; run npm install in the project directory')
     duration=max(1,round((end-start)*30));width,height=(720,1280) if ratio=='9:16' else ((1280,720) if ratio=='16:9' else (720,720))
     out.parent.mkdir(parents=True,exist_ok=True)
@@ -53,7 +53,7 @@ def render_remotion(source:Path,out:Path,start:float,end:float,ratio='9:16')->No
     propfile=out.with_suffix('.props.json');propfile.write_text(json.dumps(props),encoding='utf8')
     try:
         cmd=['node',str(cli),'render','src/remotion/entry.tsx','BasicShorts',str(out),'--props',str(propfile),'--duration-in-frames',str(duration),'--width',str(width),'--height',str(height),'--fps','30','--codec','h264','--crf','23','--concurrency','1']
-        result=subprocess.run(cmd,cwd=root,capture_output=True,text=True,timeout=max(300,(end-start)*30))
+        result=subprocess.run(cmd,cwd=root/'frontend',capture_output=True,text=True,timeout=max(300,(end-start)*30))
         if result.returncode:raise RuntimeError((result.stderr+'\n'+result.stdout)[-4000:])
     finally:propfile.unlink(missing_ok=True)
 

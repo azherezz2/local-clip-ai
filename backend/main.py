@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from pathlib import Path
 from backend.providers.registry import PROVIDERS,provider_availability
 from backend.model_discovery import discover_models
-import sqlite3,uuid,json,os,threading
+import sqlite3,uuid,json,os,threading,logging
 try: import psutil
 except ImportError: psutil=None
 DB=Path(os.getenv('LOCAL_CLIPPER_DB','./data/local-clipper.sqlite3'));DB.parent.mkdir(parents=True,exist_ok=True)
@@ -17,7 +17,13 @@ with connect() as c:
  c.execute('CREATE TABLE IF NOT EXISTS model_selection(singleton INTEGER PRIMARY KEY CHECK(singleton=1),model_id TEXT,provider TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
  c.execute('CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,progress INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP)')
  if 'error' not in [x[1] for x in c.execute('PRAGMA table_info(jobs)')]:c.execute('ALTER TABLE jobs ADD COLUMN error TEXT')
-app=FastAPI(title='LOCAL-CLIPPER API',version='0.1.0');app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['*'],allow_headers=['*'])
+app=FastAPI(title='LOCAL-CLIPPER API',version='0.1.0');logger=logging.getLogger('local-clip-ai')
+try:
+ from backend.providers.registry import validate_provider
+ AI_PROVIDER=validate_provider()
+except ValueError as e:
+ raise RuntimeError(str(e)) from e
+app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['*'],allow_headers=['*'])
 @app.get('/api/health')
 def health():
  mem=psutil.virtual_memory() if psutil else None
@@ -380,3 +386,36 @@ async def runtime_unload(mid:str):
 async def runtime_inference(payload:dict):
  try:return await runtime_client.infer(payload.get('modelId',''),payload.get('task',''),payload.get('input',''))
  except RuntimeError as e:raise HTTPException(503,str(e))
+
+# Authorized YouTube metadata and download endpoints. The downloader validates hosts and uses yt-dlp API.
+from backend.downloader import metadata as youtube_metadata, download as youtube_download
+from pydantic import HttpUrl
+class YouTubeURL(BaseModel): url: str
+@app.post('/api/youtube/metadata')
+def youtube_meta(req:YouTubeURL):
+ try:return youtube_metadata(req.url)
+ except ValueError as e:raise HTTPException(400,str(e))
+ except Exception as e:logger.exception('YouTube metadata failed');raise HTTPException(502,str(e))
+@app.post('/api/youtube/download')
+def youtube_download_route(req:YouTubeURL):
+ try:
+  meta=youtube_metadata(req.url);dest=Path('./data/projects')/meta['id']/'source';result=youtube_download(req.url,dest);return {'status':'complete','metadata':meta,'media':result}
+ except ValueError as e:raise HTTPException(400,str(e))
+ except Exception as e:logger.exception('YouTube download failed');raise HTTPException(502,str(e))
+@app.get('/api/config')
+def app_config():return {'provider':AI_PROVIDER,'providers':provider_availability(),'model':os.getenv('AI_MODEL',''),'model_path':os.getenv('AI_MODEL_PATH',''),'device':os.getenv('AI_DEVICE','auto'),'ffmpeg_available':__import__('shutil').which('ffmpeg') is not None}
+
+# Persisted Remotion timeline state, keyed to the existing managed video record.
+with connect() as c:c.execute('CREATE TABLE IF NOT EXISTS editor_timelines(video_id TEXT PRIMARY KEY,fps INTEGER NOT NULL DEFAULT 30,data TEXT NOT NULL,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+class TimelinePayload(BaseModel):fps:int=30;items:list[dict]=[]
+@app.get('/api/editor/{video_id}')
+def editor_timeline_get(video_id:str):
+ with connect() as c:r=c.execute('SELECT fps,data FROM editor_timelines WHERE video_id=?',(video_id,)).fetchone()
+ return {'fps':r['fps'],'items':json.loads(r['data'])} if r else {'fps':30,'items':[]}
+@app.put('/api/editor/{video_id}')
+def editor_timeline_put(video_id:str,payload:TimelinePayload):
+ if payload.fps not in (24,25,30,50,60):raise HTTPException(422,'Unsupported FPS')
+ with connect() as c:
+  if not c.execute('SELECT 1 FROM videos WHERE id=?',(video_id,)).fetchone():raise HTTPException(404,'Video not found')
+  c.execute('INSERT INTO editor_timelines(video_id,fps,data) VALUES(?,?,?) ON CONFLICT(video_id) DO UPDATE SET fps=excluded.fps,data=excluded.data,updated_at=CURRENT_TIMESTAMP',(video_id,payload.fps,json.dumps(payload.items)))
+ return {'saved':True,'items':len(payload.items)}

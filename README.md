@@ -195,7 +195,7 @@ The production frontend is generated in:
 
 dist/
 
-Configure your web server to serve "dist/" and proxy "/api" and "/ws" to the backend.
+Configure your web server to serve "frontend/dist/" and proxy "/api" and "/ws" to the backend.
 
 Current Limitations
 
@@ -240,3 +240,8 @@ Recognized layouts include complete Hugging Face config/tokenizer/weight sets, C
 
 Endpoints: `GET /api/models`, `POST /api/models/scan` (empty body uses configured roots), `GET /api/models/{id}`, `POST /api/models/{id}/select?provider=...`, `POST /api/models/{id}/load`, `POST /api/models/{id}/unload`, and `POST /api/models/{id}/test?prompt=...`. The scanner stores file metadata, estimated size, classification, compatibility, completeness and status in SQLite. Model file size does not guarantee that runtime memory will be sufficient.
 >>>>>>> c34fd51 (feat: automatic local model discovery)
+
+
+## Repository layout and commands
+
+The React/Vite application is in `frontend/`. From the repository root, run `npm run install:all` to install frontend and optional Node runtime dependencies, `npm run frontend` for Vite, `npm run backend` for FastAPI (after creating `.venv` and installing `requirements.txt`), and `npm run build` for the production frontend build. Set `API_PROXY_TARGET` for the Vite development proxy when FastAPI is not at `127.0.0.1:8000`.
