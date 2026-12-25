@@ -45,6 +45,34 @@ class UGCAndSchedulerTests(unittest.TestCase):
             response = self.client.post('/api/ugc/generate', json={'product': 'A product'})
         self.assertEqual(response.status_code, 502)
 
+    def test_ugc_stream_emits_tokens_and_only_returns_validated_result(self):
+        draft = {'hook': 'Hook', 'script': 'Script', 'cta': 'Try it', 'scenes': [
+            {'start_time': 0, 'end_time': 5, 'narration': 'Scene narration', 'overlay_text': 'Overlay', 'visual_direction': 'Show product'}
+        ]}
+        raw = json.dumps(draft)
+
+        class ChunkProvider:
+            def generate_stream(self, prompt, **kwargs):
+                yield raw[:20]
+                yield raw[20:]
+
+        with patch.object(main, 'ACTIVE_PROVIDER', ChunkProvider()):
+            response = self.client.post('/api/ugc/generate', json={'product': 'A product', 'stream': True})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn('application/x-ndjson', response.headers['content-type'])
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[0]['type'], 'start')
+        self.assertEqual([event['type'] for event in events].count('token'), 2)
+        self.assertEqual(events[-1]['type'], 'result')
+        self.assertEqual(events[-1]['data']['scenes'][0]['end'], 5)
+
+    def test_ugc_stream_reports_invalid_provider_output_without_fake_result(self):
+        with patch.object(main, 'ACTIVE_PROVIDER', StreamProvider('not json')):
+            response = self.client.post('/api/ugc/generate', json={'product': 'A product', 'stream': True})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[-1]['type'], 'error')
+        self.assertNotIn('result', [event['type'] for event in events])
+
     def test_schedule_persists_render_payload_and_logs_state(self):
         when = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         payload = {'scheduled_at': when, 'render': {'video_id': 'vid1', 'start_time': 0, 'end_time': 15}}

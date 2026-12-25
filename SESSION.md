@@ -678,3 +678,54 @@ Integrate locally runnable OpenShorts-style video workflows while retaining the 
 
 ## Last Updated
 2026-12-26 00:31 WIB
+
+
+## Current Status
+KiosPanel was tested using its existing uploaded 46-minute YouTube video. Ollama proxy load and a harmless inference passed. The UGC request hit the KiosPanel gateway timeout (HTTP 524), Whisper transcription returned HTTP 503 because `torch`/`whisper` are absent in that deployment, and an actual Remotion render failed because of a CLI flag mismatch plus missing Linux `libnspr4.so`. The app then began returning KiosPanel maintenance HTTP 503, so post-fix cloud verification is blocked. Local fixes are implemented and covered by tests.
+
+## Current Task
+Debug the live KiosPanel deployment against the uploaded test video and fix reproducible local source defects.
+
+## Completed
+- Live deployment `/api/models/{id}/load` returned HTTP 200 for `opencoder:latest`; a real request through the configured Ollama proxy returned exactly `KIOSPANEL_TEST_OK` (HTTP 200).
+- A real AI UGC request to KiosPanel timed out at HTTP 524 after about 125 seconds because its route buffered the complete model response before returning.
+- Added an opt-in NDJSON stream for UGC tokens and validated final result; the frontend now consumes tokens incrementally, and the model output cap was reduced from 1000 to 700 tokens. Added passing valid and invalid stream tests.
+- Live Whisper transcription returned HTTP 503: PyTorch Whisper runtime is not installed/available. Added `openai-whisper` to base `requirements.txt` so KiosPanel-style deployments install it, and updated setup/runtime requirement notes.
+- Live short render reached the worker and failed: Remotion CLI was passed unsupported `--duration-in-frames`, and Chromium could not start because KiosPanel lacks `libnspr4.so`. Replaced the flag with supported `--frames 0-N`; Remotion failures now switch to FFmpeg fallback and record the fallback event.
+- Full local backend suite: 50 passed. Focused render tests: 5 passed. Frontend production build passed (2,012 modules; >500 kB chunk warning). Python compilation and whitespace checks passed.
+
+## Current Changes
+- AI UGC can stream NDJSON progress while preserving server-side output validation.
+- Remotion render command now uses the installed Remotion 4 CLI's supported frame-range option; unavailable Chromium falls back to FFmpeg when present.
+- Whisper is part of base backend deployment requirements rather than only an optional extra.
+
+## Issues / Bugs
+- KiosPanel switched to its HTML maintenance response (HTTP 503) after the render attempt; the live server is currently unavailable, so it could not be retested after local fixes.
+- The KiosPanel deployment tested before the requirement change had no `torch`/`whisper`; it must redeploy/install updated Python requirements before transcription can pass.
+- The live UGC streaming fix and render fallback are only in the local workspace and need to reach the KiosPanel runtime before retesting there.
+- FFmpeg fallback currently retains framing and visual style but does not reproduce every Remotion-specific caption/title/transition behavior.
+- Actual Whisper download/transcription remains blocked in the current Termux runtime where `torch` and `whisper` are absent.
+
+## Files Modified
+- `backend/main.py`
+- `backend/services.py`
+- `frontend/src/UGCStudio.tsx`
+- `requirements.txt`
+- `requirements-ai.txt`
+- `setup.sh`
+- `tests/test_render_pipeline.py`
+- `tests/test_ugc_scheduler_logs.py`
+- `SESSION.md`
+
+## Next Steps
+- Redeploy this source and dependencies to KiosPanel, then rerun UGC with streaming, Whisper transcription, and a short Remotion render against the existing uploaded video.
+- Confirm KiosPanel's system package image includes Chromium libraries (including `libnspr4.so`) if Remotion should run instead of FFmpeg fallback.
+- Verify the MP4 from the post-fix KiosPanel render with `ffprobe` and playback.
+
+## Important Decisions
+- The backend sends an NDJSON stream for UGC only when the client requests it; the existing JSON response remains available for compatibility.
+- If Remotion's browser runtime fails at render time but FFmpeg exists, produce a fallback render and log the renderer used instead of leaving the job failed.
+- Whisper must be included in the standard Python deployment requirements so server hosts that install `requirements.txt` don't silently omit transcription dependencies.
+
+## Last Updated
+2026-12-26 00:38 WIB

@@ -5,11 +5,34 @@ type FileInfo = { id: string; name: string; duration: number | null };
 type Scene = { id: string; start: number; end: number; narration: string; overlay_text: string; visual_direction: string };
 type Draft = { hook: string; script: string; cta: string; scenes: Scene[]; video_id?: string; source: string };
 
-async function request<T>(url: string, body: unknown): Promise<T> {
+async function streamRequest(url: string, body: unknown, onToken: (text: string) => void): Promise<Draft> {
   const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
-  return data as T;
+  if (!response.ok) {
+    const text = await response.text();
+    let message = `Request failed (${response.status})`;
+    try { message = JSON.parse(text).detail || message; } catch { /* gateway may return an HTML timeout page */ }
+    throw new Error(message);
+  }
+  if (!response.body) throw new Error('Streaming response is unavailable in this browser.');
+  const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''; let result: Draft | undefined; let streamError = '';
+  const consume = (line: string) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line);
+    if (event.type === 'token') onToken(String(event.text || ''));
+    if (event.type === 'result') result = event.data as Draft;
+    if (event.type === 'error') streamError = String(event.message || 'UGC generation failed.');
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = buffer.split('\n'); buffer = lines.pop() || '';
+    for (const line of lines) consume(line);
+    if (done) break;
+  }
+  if (buffer.trim()) consume(buffer);
+  if (streamError) throw new Error(streamError);
+  if (!result) throw new Error('Ollama stream ended before a validated UGC script arrived.');
+  return result;
 }
 
 export default function UGCStudio({ files, onEdit }: { files: FileInfo[]; onEdit: (videoId: string) => void }) {
@@ -21,10 +44,11 @@ export default function UGCStudio({ files, onEdit }: { files: FileInfo[]; onEdit
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [streamedChars, setStreamedChars] = useState(0);
 
   async function generate() {
-    setBusy(true); setError('');
-    try { setDraft(await request<Draft>('/api/ugc/generate', { product, audience, tone, duration_seconds: duration, video_id: videoId || null })); }
+    setBusy(true); setError(''); setDraft(null); setStreamedChars(0);
+    try { setDraft(await streamRequest('/api/ugc/generate', { product, audience, tone, duration_seconds: duration, video_id: videoId || null, stream: true }, chunk => setStreamedChars(count => count + chunk.length))); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -57,6 +81,7 @@ export default function UGCStudio({ files, onEdit }: { files: FileInfo[]; onEdit
       <div className="ugc-fields"><div><label htmlFor="ugc-audience">Audience</label><input id="ugc-audience" value={audience} maxLength={300} onChange={event => setAudience(event.target.value)} placeholder="Who is this for?" /></div><div><label htmlFor="ugc-tone">Tone</label><input id="ugc-tone" value={tone} maxLength={80} onChange={event => setTone(event.target.value)} /></div></div>
       <div className="ugc-fields"><div><label htmlFor="ugc-duration">Length</label><select id="ugc-duration" value={duration} onChange={event => setDuration(Number(event.target.value))}>{[15, 20, 30, 45, 60].map(value => <option value={value} key={value}>{value} seconds</option>)}</select></div><div><label htmlFor="ugc-video">Local video for editable draft</label><select id="ugc-video" value={videoId} onChange={event => setVideoId(event.target.value)}><option value="">Script only</option>{files.map(file => <option key={file.id} value={file.id}>{file.name}</option>)}</select></div></div>
       <button className="primary studio-generate" disabled={!product.trim() || busy} onClick={generate}><Sparkles size={16}/>{busy ? 'Writing UGC concept…' : 'Generate script and scenes'}</button>
+      {busy && <p className="muted" role="status">Receiving Ollama stream · {streamedChars} characters</p>}
       {error && <div role="alert" className="notice">{error}</div>}
     </section>
     {draft && <section className="ugc-output">

@@ -55,7 +55,7 @@ def render_remotion(source:Path,out:Path,start:float,end:float,ratio='9:16',capt
     props={'src':str(source.resolve()),'startTime':start,'captions':captions or [],'title':str(title)[:300],'fontSize':max(24,min(96,int(font_size))),'transition':transition if transition in ('cut','fade','slide') else 'fade','ratio':ratio,'framing':framing if framing in ('crop','blur','contain') else 'crop','visualStyle':visual_style if visual_style in ('natural','warm','cinematic','monochrome') else 'natural'}
     propfile=out.with_suffix('.props.json');propfile.write_text(json.dumps(props),encoding='utf8')
     try:
-        cmd=['node',str(cli),'render','src/remotion/entry.tsx','BasicShorts',str(out),'--props',str(propfile),'--duration-in-frames',str(duration),'--width',str(width),'--height',str(height),'--fps',str(fps),'--codec','h264','--crf','23','--concurrency','1']
+        cmd=['node',str(cli),'render','src/remotion/entry.tsx','BasicShorts',str(out),'--props',str(propfile),'--frames',f'0-{duration-1}','--width',str(width),'--height',str(height),'--fps',str(fps),'--codec','h264','--crf','23','--concurrency','1']
         result=subprocess.run(cmd,cwd=root/'frontend',capture_output=True,text=True,timeout=max(300,(end-start)*30))
         if result.returncode:raise RuntimeError((result.stderr+'\n'+result.stdout)[-4000:])
     finally:propfile.unlink(missing_ok=True)

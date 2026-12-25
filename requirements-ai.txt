@@ -1,2 +1,2 @@
-# Optional isolated provider dependencies; not used by Transformers.js.
+# PyTorch Whisper runtime. Also listed in requirements.txt so server deployments install it.
 openai-whisper>=20240930

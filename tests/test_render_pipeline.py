@@ -24,6 +24,24 @@ class RenderPipelineTests(unittest.TestCase):
    self.assertEqual(captured['props']['title'],'Overlay');self.assertEqual(captured['props']['fontSize'],56)
    self.assertEqual(captured['props']['framing'],'blur');self.assertEqual(captured['props']['visualStyle'],'cinematic')
    self.assertEqual(captured['props']['transition'],'slide');self.assertEqual(captured['command'][captured['command'].index('--fps')+1],'25')
+   self.assertEqual(captured['command'][captured['command'].index('--frames')+1],'0-149')
+
+ def test_remotion_failure_falls_back_to_ffmpeg_and_records_renderer(self):
+  with tempfile.TemporaryDirectory() as folder:
+   root=Path(folder);database=root/'jobs.sqlite3';source=root/'source.mp4';source.touch();job_id='remotion-fallback';output_name='fallback.mp4'
+   with sqlite3.connect(database) as connection:
+    connection.execute('CREATE TABLE jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,progress INTEGER,error TEXT,renderer TEXT)')
+    connection.execute('CREATE TABLE videos(id TEXT PRIMARY KEY,path TEXT,duration REAL)')
+    connection.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(job_id,'render','queued',0))
+    connection.execute('INSERT INTO videos(id,path,duration) VALUES(?,?,?)',('video',str(source),10))
+   with patch.object(main,'DB',database),patch.object(main,'effective_renderer',return_value='remotion'),patch.object(main,'render_remotion',side_effect=RuntimeError('Chromium shared library is missing')),patch.object(main,'render_cut') as fallback:
+    main.run_render(job_id,main.RenderRequest(video_id='video',start_time=0,end_time=5),output_name)
+   fallback.assert_called_once()
+   with sqlite3.connect(database) as connection:
+    status,renderer=connection.execute('SELECT status,renderer FROM jobs WHERE id=?',(job_id,)).fetchone()
+    events=connection.execute('SELECT message FROM job_events WHERE job_id=?',(job_id,)).fetchall()
+   self.assertEqual((status,renderer),('complete','ffmpeg-fallback'))
+   self.assertTrue(any('FFmpeg fallback' in row[0] for row in events))
 
  def test_configured_remotion_render_produces_playable_mp4_on_current_runtime(self):
   ffmpeg=subprocess.run(['ffmpeg','-version'],capture_output=True)

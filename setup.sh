@@ -40,7 +40,7 @@ say "Installing frontend and runtime package.json dependencies..."
 npm --prefix frontend ci --no-audit --no-fund
 npm --prefix runtime install --no-audit --no-fund
 
-say "Installing optional PyTorch Whisper runtime requirements..."
+say "Verifying PyTorch Whisper runtime requirements..."
 if ! "$VENV_PYTHON" -m pip install -r requirements-ai.txt; then
   fail "requirements-ai.txt could not be installed. PyTorch and OpenAI Whisper need compatible Python wheels for this platform; transcription and provider-managed model download require that runtime."
 fi

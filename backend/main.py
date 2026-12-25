@@ -1,4 +1,5 @@
 from fastapi import FastAPI,HTTPException,WebSocket,WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pathlib import Path
@@ -407,7 +408,14 @@ def run_render(jid,req,outname):
   if req.end_time>(row['duration'] or 0): raise ValueError('Clip exceeds source duration')
   renderer=effective_renderer();set_job(jid,renderer=renderer)
   if renderer in ('ffmpeg','ffmpeg-fallback'):render_cut(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time,ratio=req.ratio,framing=req.framing,visual_style=req.visual_style)
-  else:render_remotion(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time,ratio=getattr(req,'ratio','9:16'),captions=getattr(req,'captions',[]),title=getattr(req,'title','clip'),font_size=getattr(req,'font_size',48),transition=getattr(req,'transition','fade'),fps=getattr(req,'fps',30),framing=getattr(req,'framing','crop'),visual_style=getattr(req,'visual_style','natural'))
+  else:
+   try:render_remotion(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time,ratio=getattr(req,'ratio','9:16'),captions=getattr(req,'captions',[]),title=getattr(req,'title','clip'),font_size=getattr(req,'font_size',48),transition=getattr(req,'transition','fade'),fps=getattr(req,'fps',30),framing=getattr(req,'framing','crop'),visual_style=getattr(req,'visual_style','natural'))
+   except Exception as remotion_error:
+    if not shutil.which('ffmpeg'):raise RuntimeError(f'Remotion render failed ({type(remotion_error).__name__}) and FFmpeg is unavailable') from None
+    logger.warning('Remotion render failed (%s); falling back to FFmpeg',type(remotion_error).__name__)
+    set_job(jid,renderer='ffmpeg-fallback')
+    with connect() as c:c.execute("INSERT INTO job_events(job_id,level,message) VALUES(?,?,?)",(jid,'warning','Remotion was unavailable; rendering this clip with FFmpeg fallback.'))
+    render_cut(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time,ratio=req.ratio,framing=req.framing,visual_style=req.visual_style)
   set_job(jid,status='complete',progress=100)
  except Exception as e:set_job(jid,status='error',progress=0,error=str(e)[:2000])
 @app.post('/api/files/upload')
@@ -742,7 +750,7 @@ def youtube_studio_generate(req:YouTubeStudioRequest):
     logger.warning('YouTube Studio generation failed (%s)',type(e).__name__)
     raise HTTPException(502,'Ollama did not return valid YouTube metadata JSON') from None
 
-class UGCRequest(BaseModel):product:str;audience:str='';tone:str='energetic';duration_seconds:int=30;video_id:str|None=None
+class UGCRequest(BaseModel):product:str;audience:str='';tone:str='energetic';duration_seconds:int=30;video_id:str|None=None;stream:bool=False
 @app.post('/api/ugc/generate')
 def ugc_generate(req:UGCRequest):
  if ACTIVE_PROVIDER is None or not hasattr(ACTIVE_PROVIDER,'generate_stream'):raise HTTPException(503,'Load the configured Ollama model before generating an AI UGC script')
@@ -760,9 +768,7 @@ def ugc_generate(req:UGCRequest):
   'Create 3 to 6 scenes with a strong opening hook, problem/context, product value grounded in the supplied facts, and a clear CTA. '
   'Return schema: {"hook":"...","script":"full narration","cta":"...","scenes":[{"start_time":0,"end_time":5,"narration":"...","overlay_text":"...","visual_direction":"..."}]}')
  if video:prompt+=f"\nAn uploaded source video is available: {video['name']}; its duration is {float(video['duration'] or 0):.2f} seconds. Keep scenes within it."
- raw=''
- try:
-  raw=''.join(ACTIVE_PROVIDER.generate_stream(prompt,max_new_tokens=1000,system_prompt=system_prompt))
+ def validate_output(raw):
   first=raw.find('{');last=raw.rfind('}')+1
   data=json.loads(raw[first:last]) if first>=0 and last>first else None
   if not isinstance(data,dict):raise ValueError('missing JSON object')
@@ -775,7 +781,20 @@ def ugc_generate(req:UGCRequest):
   if not scenes:raise ValueError('no valid scenes')
   scenes.sort(key=lambda item:item['start'])
   return {'hook':str(data.get('hook','')).strip()[:300],'script':str(data.get('script','')).strip()[:5000],'cta':str(data.get('cta','')).strip()[:300],'scenes':scenes,'video_id':req.video_id,'duration_seconds':req.duration_seconds,'source':'ollama-ugc-script'}
- except HTTPException:raise
+ if req.stream:
+  def event_stream():
+   raw=''
+   try:
+    yield json.dumps({'type':'start'},separators=(',',':'))+'\n'
+    for chunk in ACTIVE_PROVIDER.generate_stream(prompt,max_new_tokens=700,system_prompt=system_prompt):
+     raw+=chunk
+     yield json.dumps({'type':'token','text':chunk},ensure_ascii=False,separators=(',',':'))+'\n'
+    yield json.dumps({'type':'result','data':validate_output(raw)},ensure_ascii=False,separators=(',',':'))+'\n'
+   except Exception as e:
+    logger.warning('AI UGC script generation failed (%s)',type(e).__name__)
+    yield json.dumps({'type':'error','message':'Ollama did not return a valid UGC script'},separators=(',',':'))+'\n'
+  return StreamingResponse(event_stream(),media_type='application/x-ndjson',headers={'Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'})
+ try:return validate_output(''.join(ACTIVE_PROVIDER.generate_stream(prompt,max_new_tokens=700,system_prompt=system_prompt)))
  except Exception as e:
   logger.warning('AI UGC script generation failed (%s)',type(e).__name__)
   raise HTTPException(502,'Ollama did not return a valid UGC script') from None
