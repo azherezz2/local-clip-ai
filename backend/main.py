@@ -4,9 +4,65 @@ from pydantic import BaseModel
 from pathlib import Path
 from backend.providers.registry import provider_availability,mark_ollama_verified
 from backend.model_discovery import discover_models
-import sqlite3,uuid,json,os,threading,logging,subprocess,math
+import sqlite3,uuid,json,os,threading,logging,subprocess,math,re,shutil
 try: import psutil
 except ImportError: psutil=None
+_cpu_metrics_lock=threading.Lock()
+def _read_proc_cpu(path=Path('/proc/stat')):
+ try:
+  fields=Path(path).read_text(encoding='ascii').splitlines()[0].split()
+  if not fields or fields[0]!='cpu':return None
+  values=[int(value) for value in fields[1:]]
+  if len(values)<4:return None
+  return sum(values),values[3]+(values[4] if len(values)>4 else 0)
+ except (OSError,ValueError,IndexError):return None
+def _cpu_delta_percent(previous,current):
+ if not previous or not current:return None
+ total=current[0]-previous[0];idle=current[1]-previous[1]
+ if total<=0:return None
+ return round(max(0.0,min(100.0,(total-max(0,idle))*100/total)),1)
+def _parse_top_cpu(output):
+ for line in output.splitlines():
+  total=re.search(r'([0-9]+(?:\.[0-9]+)?)\s*%cpu\b',line,re.I)
+  idle=re.search(r'([0-9]+(?:\.[0-9]+)?)\s*%idle\b',line,re.I)
+  if total and idle and float(total.group(1))>0:return round(max(0.0,min(100.0,(float(total.group(1))-float(idle.group(1)))*100/float(total.group(1)))),1)
+  if re.search(r'%cpu\s*\(s\)',line,re.I):
+   idle=re.search(r'([0-9]+(?:\.[0-9]+)?)\s*id\b',line,re.I)
+   if idle:return round(max(0.0,min(100.0,100-float(idle.group(1)))),1)
+ return None
+def _read_top_cpu_percent():
+ top=shutil.which('top')
+ if not top:return None
+ try:
+  result=subprocess.run([top,'-b','-n','1'],capture_output=True,text=True,timeout=3,check=False)
+  return _parse_top_cpu(result.stdout) if result.returncode==0 else None
+ except (OSError,subprocess.TimeoutExpired):return None
+def _read_proc_memory(path=Path('/proc/meminfo')):
+ try:
+  fields={}
+  for line in Path(path).read_text(encoding='ascii').splitlines():
+   key,_,tail=line.partition(':')
+   if key in ('MemTotal','MemAvailable','MemFree','Buffers','Cached'):
+    parts=tail.strip().split();fields[key]=int(parts[0])*1024
+  total=fields.get('MemTotal');available=fields.get('MemAvailable',sum(fields.get(key,0) for key in ('MemFree','Buffers','Cached')))
+  if not total or total<=0:return None
+  available=max(0,min(total,available));used=total-available
+  return {'memory_percent':round(used*100/total,1),'memory_available_bytes':available,'memory_used_bytes':used}
+ except (OSError,ValueError,IndexError):return None
+_cpu_previous=_read_proc_cpu()
+def system_metrics():
+ global _cpu_previous
+ if psutil:
+  try:
+   memory=psutil.virtual_memory()
+   return {'cpu_percent':psutil.cpu_percent(interval=None),'memory_percent':memory.percent,'memory_available_bytes':memory.available,'memory_used_bytes':memory.used}
+  except Exception:pass
+ current=_read_proc_cpu()
+ with _cpu_metrics_lock:
+  cpu=_cpu_delta_percent(_cpu_previous,current);_cpu_previous=current
+ if cpu is None:cpu=_read_top_cpu_percent()
+ memory=_read_proc_memory() or {'memory_percent':None,'memory_available_bytes':None,'memory_used_bytes':None}
+ return {'cpu_percent':cpu,**memory}
 DB=Path(os.getenv('LOCAL_CLIPPER_DB','./data/local-clipper.sqlite3'));DB.parent.mkdir(parents=True,exist_ok=True)
 def connect():
  c=sqlite3.connect(DB);c.row_factory=sqlite3.Row;return c
@@ -28,11 +84,11 @@ except ValueError as e:
 app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['*'],allow_headers=['*'])
 @app.get('/api/health')
 def health():
- mem=psutil.virtual_memory() if psutil else None
+ metrics=system_metrics()
  active=None
  if globals().get('ACTIVE_MODEL_ID'):
   with connect() as c:r=c.execute('SELECT name FROM models WHERE id=?',(ACTIVE_MODEL_ID,)).fetchone();active=r['name'] if r else ACTIVE_MODEL_ID
- return {'status':'ok','cpu_percent':psutil.cpu_percent(interval=None) if psutil else None,'memory_percent':mem.percent if mem else None,'memory_available_bytes':mem.available if mem else None,'memory_used_bytes':mem.used if mem else None,'active_model':active,'active_inference_tasks':ACTIVE_INFERENCE_TASKS if 'ACTIVE_INFERENCE_TASKS' in globals() else 0,'providers':provider_availability()}
+ return {'status':'ok',**metrics,'active_model':active,'active_inference_tasks':ACTIVE_INFERENCE_TASKS if 'ACTIVE_INFERENCE_TASKS' in globals() else 0,'providers':provider_availability()}
 def configured_model_roots():
  return [Path(x).expanduser().resolve() for x in os.getenv('LOCAL_CLIPPER_MODEL_ROOTS','./models').split(os.pathsep) if x]
 def scan_models(root:Path|None=None):
@@ -225,7 +281,7 @@ with connect() as c:
  c.execute('CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,username TEXT,created REAL)')
  c.execute("UPDATE jobs SET status='error',error='Process restarted before persisted job arguments were available' WHERE status IN ('queued','running')")
 class RenderRequest(BaseModel): video_id:str; start_time:float; end_time:float; title:str='clip'; ratio:str='9:16'; captions:list[dict]=[]; font_size:int=48; transition:str='fade'; fps:int=30
-class TranscriptRequest(BaseModel): video_id:str; model_id:str; model_size:str='small'; device:str='cpu'; compute_type:str='int8'; language:str|None=None; cpu_threads:int=4
+class TranscriptRequest(BaseModel): video_id:str; model_id:str|None=None; model_size:str='small'; device:str='cpu'; compute_type:str='int8'; language:str|None=None; cpu_threads:int=4
 class HighlightRequest(BaseModel): video_id:str; count:int=5
 class ProjectCreate(BaseModel): name:str; video_ids:list[str]=[]
 class ProjectRename(BaseModel): name:str
@@ -375,9 +431,20 @@ def delete_file(vid:str):
  return {'deleted':True}
 @app.post('/api/transcription')
 def enqueue_transcript(req:TranscriptRequest):
- with connect() as c:model=c.execute('SELECT path,providers_json FROM models WHERE id=?',(req.model_id,)).fetchone()
+ with connect() as c:
+  if req.model_id:model=c.execute('SELECT id,path,providers_json,complete FROM models WHERE id=?',(req.model_id,)).fetchone()
+  else:
+   rows=c.execute("SELECT id,path,providers_json,complete FROM models WHERE format='CTranslate2' AND complete=1 ORDER BY size_bytes ASC,name COLLATE NOCASE ASC").fetchall()
+   available=[row for row in rows if 'Faster-Whisper' in json.loads(row['providers_json'] or '[]') and Path(row['path']).is_dir()]
+   model=next((row for row in available if row['id']==ACTIVE_MODEL_ID),None) or (available[0] if available else None)
+   if not model:
+    detected=c.execute("SELECT COUNT(*) FROM models WHERE format='CTranslate2' AND complete=1").fetchone()[0]
+    if detected:raise HTTPException(503,'Whisper model files were detected, but the Faster-Whisper runtime is not installed or available.')
+    raise HTTPException(409,'No complete Faster-Whisper model was detected under LOCAL_CLIPPER_MODEL_ROOTS.')
  if not model:raise HTTPException(404,'Whisper model not found')
- if 'Faster-Whisper' not in json.loads(model['providers_json'] or '[]'):raise HTTPException(422,'Selected model is not Faster-Whisper compatible or runtime is unavailable')
+ if not model['complete'] or 'Faster-Whisper' not in json.loads(model['providers_json'] or '[]'):raise HTTPException(503,'Detected Whisper model is not ready; check its files and Faster-Whisper runtime.')
+ if not Path(model['path']).is_dir():raise HTTPException(410,'Detected Whisper model folder is no longer available; rescan model roots.')
+ req.model_id=model['id']
  jid=str(uuid.uuid4())
  with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'transcription','queued',0))
  _executor.submit(run_transcript,jid,req)

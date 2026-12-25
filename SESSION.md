@@ -366,3 +366,84 @@ Switch AI requests to streaming to reduce idle request timeouts.
 
 ## Last Updated
 2026-12-25 20:32 WIB
+
+## Current Status
+Whisper folder detection now has a temporary dummy-model regression test and the UI explains whether files are absent or the runtime is missing. System monitoring works on this Termux device without psutil using `/proc/meminfo` and a `top` CPU summary. No real Whisper model/package is installed on this machine.
+
+## Current Task
+Fix Whisper model discovery visibility and dashboard CPU/RAM monitoring on Termux.
+
+## Completed
+- Checked the active environment: no files under `models/`, `faster_whisper` is not installed, and `psutil` is not installed.
+- Created a valid-shape dummy Faster-Whisper directory in a temporary test folder (`config.json`, non-empty `model.bin`, `tokenizer.json`, `preprocessor_config.json`). Discovery recognizes it as complete CTranslate2; with no runtime it reports `unsupported` and a clear reason. The fixture is cleaned with the temporary directory.
+- Generator dropdown now includes detected CTranslate2 models even when unavailable, disables incompatible entries, and clearly distinguishes no files from missing runtime.
+- Added CPU/memory fallback metrics. `/proc/meminfo` supplies RAM; `/proc/stat` is permission-denied on this Termux install, so CPU is read from the Termux `top -b -n 1` summary.
+- Verified API health reports CPU 0.0% and memory about 75% in direct request; BWB dashboard showed CPU and RAM values and no fresh page errors.
+- Full test suite: 29 passed. Python compileall passed, scoped diff check passed, frontend build passed (2,009 modules; bundle warning remains).
+
+## Current Changes
+- `system_metrics()` prefers psutil when installed and falls back to `/proc` counters plus Termux/Linux `top` parsing.
+- Model discovery behavior remains strict: model files can be detected without claiming the Faster-Whisper runtime is usable.
+
+## Issues / Bugs
+- No actual Whisper model is installed in `models/`; the generator correctly reports that none were detected. Transcription remains unavailable until real model files are installed.
+- `faster_whisper` is absent. The dummy test verifies detection only and is not a runnable model.
+- Whole-worktree `git diff --check` reports an unrelated existing added blank line in `.gitignore` (which also has `.vite` and `test` entries). Scoped checks for files changed in this task pass; `.gitignore` was left untouched.
+- Non-fatal Starlette/httpx and DB resource warnings remain during tests.
+
+## Files Modified
+- backend/main.py
+- frontend/src/App.tsx
+- tests/test_model_discovery.py
+- tests/test_system_metrics.py (new)
+- SESSION.md
+
+## Next Steps
+- Install a real model under a configured model root and provision Faster-Whisper on a supported runtime; rescan and test transcription.
+- Keep the dashboard health endpoint polling to refresh CPU utilization samples.
+
+## Important Decisions
+- Do not mark a detected model usable when Faster-Whisper is missing; expose it disabled with its reason.
+- Use Termux `top` only when `/proc/stat` or psutil cannot provide CPU metrics.
+
+## Last Updated
+2026-12-25 22:12 WIB
+
+## Current Status
+Whisper selection is automatic in the UI and API. Transcription chooses an already loaded compatible Faster-Whisper model first, otherwise the smallest ready model found in configured roots. On this machine the UI correctly says no real model files are present; no Whisper runtime is installed.
+
+## Current Task
+Remove manual Whisper model choice and automatically use a detected ready model.
+
+## Completed
+- Removed the Whisper model ID dropdown/state from the Clip Generator. The transcription request no longer sends `model_id`.
+- Made backend `TranscriptRequest.model_id` optional. `/api/transcription` resolves the model automatically: loaded active Whisper first, otherwise smallest detected and runtime-ready CTranslate2 model. Explicit IDs remain accepted for compatibility with existing API callers.
+- Added actionable API errors for no detected model and model files with unavailable Faster-Whisper runtime.
+- Added four regression tests for automatic smallest-model selection, active-model preference, missing runtime, and missing model.
+- Browser verified the Generator page no longer has a model selector and shows the automatic-selection state. Since the actual model root is empty, it currently reports no detected model.
+- Full Python unit suite: 33 passed. Python compileall and scoped diff check passed. Frontend TypeScript/Vite build passed (2,009 modules; large chunk warning remains).
+
+## Current Changes
+- Automatic selection is performed at transcription request time against the latest scanned DB model catalog; no stale frontend-selected ID is required.
+- If multiple ready models exist, the already loaded Faster-Whisper model wins; otherwise the smallest model by stored size is selected to reduce memory needs.
+
+## Issues / Bugs
+- No actual Whisper model exists in the configured model root and `faster_whisper` is absent, so actual transcription remains unavailable until setup is run on a compatible runtime.
+- Whole-repository `git diff --check` still reports an unrelated blank line in the pre-existing dirty `.gitignore`; scoped checks pass and `.gitignore` remains untouched.
+- Non-fatal test warnings for Starlette/httpx and a database connection remain.
+
+## Files Modified
+- backend/main.py
+- frontend/src/App.tsx
+- tests/test_transcription_auto_select.py (new)
+- SESSION.md
+
+## Next Steps
+- Install a real Faster-Whisper runtime and model on a supported host, then press Transcribe without choosing a model to verify actual transcription.
+
+## Important Decisions
+- Keep model discovery status honest: auto-select only models marked complete, compatible, and backed by an installed runtime.
+- Retain optional `model_id` support in the backend for compatibility; frontend users no longer need to choose it.
+
+## Last Updated
+2026-12-25 22:21 WIB
