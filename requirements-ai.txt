@@ -1,3 +1,2 @@
 # Optional isolated provider dependencies; not used by Transformers.js.
-faster-whisper>=1.1,<2
-huggingface-hub>=0.27,<1
+openai-whisper>=20240930

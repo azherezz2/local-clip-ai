@@ -1,4 +1,4 @@
-"""Provider discovery for Ollama generation and Faster-Whisper transcription."""
+"""Provider discovery for Ollama generation and PyTorch Whisper transcription."""
 import os
 from importlib.util import find_spec
 AI_PROVIDER=os.getenv('AI_PROVIDER','ollama').strip().lower()
@@ -16,7 +16,9 @@ def provider_availability():
  verified=configured and OLLAMA_CONNECTION_VERIFIED
  state='proxy connection verified' if verified else 'proxy connection not verified'
  result={'ollama':{'available':verified,'configured':configured,'connection_verified':verified,'selected':True,'runtime_url':os.getenv('OLLAMA_API_URL',''),'note':f"Model: {os.getenv('OLLAMA_MODEL','not configured')}; {state}; API key {'configured' if os.getenv('OLLAMA_API_KEY','').strip() else 'missing'}"}}
- result['faster_whisper']={'available':find_spec('faster_whisper') is not None,'selected':False,'note':'Used only to load and transcribe Faster-Whisper models'}
+ try:torch_whisper_available=find_spec('whisper') is not None and find_spec('torch') is not None
+ except (ImportError,ValueError):torch_whisper_available=False
+ result['torch_whisper']={'available':torch_whisper_available,'selected':False,'note':'OpenAI Whisper speech recognition through PyTorch; used only for transcription'}
  return result
 
 # Compatibility metadata consumed by the existing Model Hub/API.

@@ -19,29 +19,32 @@ def probe(path:Path)->dict:
     return {'duration':float(data.get('format',{}).get('duration',0)),'width':video.get('width'),'height':video.get('height'),'probe_available':True}
 
 def transcribe(path:Path,opts:dict)->dict:
-    try: from faster_whisper import WhisperModel
-    except ImportError as e: raise RuntimeError('Faster-Whisper is unavailable; install optional requirements-ai.txt') from e
-    size=opts.get('model_size','small');device=opts.get('device','cpu');compute=opts.get('compute_type','int8')
-    # Prevent implicit model downloads: require a pre-populated local model directory.
-    source=opts.get('model_path')
-    if not source: raise RuntimeError('Set a local Faster-Whisper model_path; downloads are disabled.')
-    if not Path(source).exists(): raise RuntimeError('Local Whisper model path does not exist.')
-    model=WhisperModel(source,device=device,compute_type=compute,cpu_threads=max(1,int(opts.get('cpu_threads',4))))
-    segments,info=model.transcribe(str(path),language=opts.get('language') or None,vad_filter=True,beam_size=3)
-    rows=[{'start':float(s.start),'end':float(s.end),'text':s.text.strip()} for s in segments]
-    del model
-    return {'language':info.language,'language_probability':info.language_probability,'segments':rows}
+    from backend.providers.torch_whisper_provider import TorchWhisperProvider
+    provider=TorchWhisperProvider()
+    provider.load_model(opts.get('model_size','small'),device=opts.get('device','cpu'))
+    try:return provider.transcribe(path,opts.get('language'))
+    finally:provider.unload_model()
 
-def render_cut(source:Path,out:Path,start:float,end:float,progress=None)->None:
+def render_cut(source:Path,out:Path,start:float,end:float,progress=None,ratio='9:16',framing='crop',visual_style='natural')->None:
     ffmpeg=shutil.which('ffmpeg')
     if not ffmpeg: raise RuntimeError('FFmpeg is required for rendering')
     if start<0 or end<=start: raise ValueError('Invalid clip timestamps')
     out.parent.mkdir(parents=True,exist_ok=True)
-    cmd=[ffmpeg,'-hide_banner','-y','-ss',str(start),'-i',str(source),'-t',str(end-start),'-map','0:v:0','-map','0:a?','-c:v','libx264','-preset','veryfast','-crf','23','-c:a','aac','-movflags','+faststart',str(out)]
+    width,height=(720,1280) if ratio=='9:16' else ((1280,720) if ratio=='16:9' else (720,720))
+    framing=framing if framing in ('crop','blur','contain') else 'crop'
+    visual_style=visual_style if visual_style in ('natural','warm','cinematic','monochrome') else 'natural'
+    color={'natural':'null','warm':'eq=saturation=1.2','cinematic':'eq=contrast=1.12:saturation=0.86','monochrome':'hue=s=0'}[visual_style]
+    if framing=='blur':
+        filter_graph=f'[0:v]split[background][foreground];[background]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=24:2[blurred];[foreground]scale={width}:{height}:force_original_aspect_ratio=decrease[fit];[blurred][fit]overlay=(W-w)/2:(H-h)/2,{color},setsar=1[outv]'
+        vf_args=['-filter_complex',filter_graph,'-map','[outv]']
+    else:
+        geometry=f'scale={width}:{height}:force_original_aspect_ratio='+('increase,crop='+str(width)+':'+str(height) if framing=='crop' else 'decrease,pad='+str(width)+':'+str(height)+':(ow-iw)/2:(oh-ih)/2:black')
+        vf_args=['-vf',geometry+','+color+',setsar=1']
+    cmd=[ffmpeg,'-hide_banner','-y','-ss',str(start),'-i',str(source),'-t',str(end-start),*vf_args,'-map','0:a?','-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',str(out)]
     proc=subprocess.run(cmd,capture_output=True,text=True,timeout=max(120,(end-start)*12))
     if proc.returncode: raise RuntimeError(proc.stderr[-2500:])
 
-def render_remotion(source:Path,out:Path,start:float,end:float,ratio='9:16',captions=None,title='',font_size=48,transition='fade',fps=30)->None:
+def render_remotion(source:Path,out:Path,start:float,end:float,ratio='9:16',captions=None,title='',font_size=48,transition='fade',fps=30,framing='crop',visual_style='natural')->None:
     """Render a real source clip through the bundled Remotion composition."""
     import json, subprocess, tempfile
     root=Path(__file__).resolve().parents[1]
@@ -49,7 +52,7 @@ def render_remotion(source:Path,out:Path,start:float,end:float,ratio='9:16',capt
     if not cli.is_file():raise RuntimeError('Remotion CLI is not installed; run npm install in the project directory')
     fps=max(1,int(fps));duration=max(1,round((end-start)*fps));width,height=(720,1280) if ratio=='9:16' else ((1280,720) if ratio=='16:9' else (720,720))
     out.parent.mkdir(parents=True,exist_ok=True)
-    props={'src':str(source.resolve()),'startTime':start,'captions':captions or [],'title':str(title)[:300],'fontSize':max(24,min(96,int(font_size))),'transition':transition if transition in ('cut','fade','slide') else 'fade','ratio':ratio}
+    props={'src':str(source.resolve()),'startTime':start,'captions':captions or [],'title':str(title)[:300],'fontSize':max(24,min(96,int(font_size))),'transition':transition if transition in ('cut','fade','slide') else 'fade','ratio':ratio,'framing':framing if framing in ('crop','blur','contain') else 'crop','visualStyle':visual_style if visual_style in ('natural','warm','cinematic','monochrome') else 'natural'}
     propfile=out.with_suffix('.props.json');propfile.write_text(json.dumps(props),encoding='utf8')
     try:
         cmd=['node',str(cli),'render','src/remotion/entry.tsx','BasicShorts',str(out),'--props',str(propfile),'--duration-in-frames',str(duration),'--width',str(width),'--height',str(height),'--fps',str(fps),'--codec','h264','--crf','23','--concurrency','1']

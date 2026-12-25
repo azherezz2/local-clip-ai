@@ -15,7 +15,6 @@ API_PORT="${API_PORT:-8000}"
 WEB_HOST="${WEB_HOST:-0.0.0.0}"
 WEB_PORT="${WEB_PORT:-5173}"
 export API_PROXY_TARGET="${API_PROXY_TARGET:-http://127.0.0.1:${API_PORT}}"
-export LOCAL_CLIPPER_MODEL_ROOTS="${LOCAL_CLIPPER_MODEL_ROOTS:-./models}"
 "$PYTHON_BIN" -m uvicorn backend.main:app --host "$API_HOST" --port "$API_PORT" &
 api_pid=$!
 cleanup(){ kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true; }

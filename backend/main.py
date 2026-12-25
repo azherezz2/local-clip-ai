@@ -75,6 +75,9 @@ with connect() as c:
  job_columns=[x[1] for x in c.execute('PRAGMA table_info(jobs)')]
  if 'error' not in job_columns:c.execute('ALTER TABLE jobs ADD COLUMN error TEXT')
  if 'renderer' not in job_columns:c.execute('ALTER TABLE jobs ADD COLUMN renderer TEXT')
+ if 'scheduled_at' not in job_columns:c.execute('ALTER TABLE jobs ADD COLUMN scheduled_at TEXT')
+ if 'task_json' not in job_columns:c.execute('ALTER TABLE jobs ADD COLUMN task_json TEXT')
+ c.execute('CREATE TABLE IF NOT EXISTS job_events(id INTEGER PRIMARY KEY AUTOINCREMENT,job_id TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,level TEXT NOT NULL,message TEXT NOT NULL)')
 app=FastAPI(title='LOCAL-CLIPPER API',version='0.1.0');logger=logging.getLogger('local-clip-ai')
 try:
  from backend.providers.registry import validate_provider
@@ -90,7 +93,7 @@ def health():
   with connect() as c:r=c.execute('SELECT name FROM models WHERE id=?',(ACTIVE_MODEL_ID,)).fetchone();active=r['name'] if r else ACTIVE_MODEL_ID
  return {'status':'ok',**metrics,'active_model':active,'active_inference_tasks':ACTIVE_INFERENCE_TASKS if 'ACTIVE_INFERENCE_TASKS' in globals() else 0,'providers':provider_availability()}
 def configured_model_roots():
- return [Path(x).expanduser().resolve() for x in os.getenv('LOCAL_CLIPPER_MODEL_ROOTS','./models').split(os.pathsep) if x]
+ return [Path('./models').resolve()]
 def scan_models(root:Path|None=None):
  roots=[root.resolve()] if root else configured_model_roots();all_records=[]
  for base in roots:
@@ -100,6 +103,9 @@ def scan_models(root:Path|None=None):
  if ollama_model:
   ollama_configured=bool(os.getenv('OLLAMA_API_URL','').strip() and os.getenv('OLLAMA_API_KEY','').strip())
   all_records.append({'name':ollama_model,'path':f'ollama://{ollama_model}','format':'Ollama API','model_type':'remote','classification':'LLM','size_bytes':0,'metadata':{'provider':'Ollama'},'complete':ollama_configured,'status':'configured' if ollama_configured else 'unsupported','providers':['Ollama'] if ollama_configured else [],'reason':'Remote access and model availability are verified when loaded' if ollama_configured else 'Set OLLAMA_API_URL and OLLAMA_API_KEY for the authenticated proxy'})
+ whisper_size=os.getenv('WHISPER_MODEL_SIZE','small').strip() or 'small'
+ whisper_runtime=provider_availability()['torch_whisper']['available']
+ all_records.append({'name':f'Whisper PyTorch {whisper_size}','path':f'torch-whisper://{whisper_size}','format':'PyTorch Whisper','model_type':'remote','classification':'Speech Recognition','size_bytes':0,'metadata':{'provider':'Whisper (PyTorch)','model_size':whisper_size,'download':'automatic'},'complete':True,'status':'configured' if whisper_runtime else 'unsupported','providers':['Whisper (PyTorch)'] if whisper_runtime else [],'reason':'PyTorch Whisper downloads this model on first app startup' if whisper_runtime else 'Install requirements-ai.txt with compatible torch wheels; provider downloads model files on startup'})
  changed=False
  with connect() as c:
   live=[]
@@ -118,6 +124,8 @@ def scan_models(root:Path|None=None):
     if row['path'] not in live and row['status']!='missing':c.execute("UPDATE models SET status='missing',reason='Model files no longer exist' WHERE id=?",(row['id'],));changed=True
   for row in c.execute("SELECT id,path,status FROM models WHERE path LIKE 'ollama://%' AND status!='missing'").fetchall():
    if row['path'] not in live:c.execute("UPDATE models SET status='missing',reason='Ollama model configuration changed' WHERE id=?",(row['id'],));changed=True
+  for row in c.execute("SELECT id,path,status FROM models WHERE path LIKE 'torch-whisper://%' AND status!='missing'").fetchall():
+   if row['path'] not in live:c.execute("UPDATE models SET status='missing',reason='PyTorch Whisper model configuration changed' WHERE id=?",(row['id'],));changed=True
  return {'models':[model_row(x) for x in _model_rows()], 'count':len(all_records),'changed':changed}
 def model_row(row):
  d=dict(row);d['metadata']=json.loads(d.pop('metadata_json') or '{}');d['providers']=json.loads(d.pop('providers_json') or '[]');d['complete']=bool(d.get('complete'));d['size_human']=f"{d.get('size_bytes',0)/1073741824:.1f} GB" if d.get('size_bytes',0)>=1073741824 else f"{d.get('size_bytes',0)/1048576:.1f} MB";return d
@@ -142,7 +150,7 @@ def scan(req:Scan|None=None):
 def model_details(mid:str):
  with connect() as c:r=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
  if not r:raise HTTPException(404,'Model not found')
- if r['provider']!='Ollama' and not Path(r['path']).exists():raise HTTPException(410,'Model directory is no longer available')
+ if r['provider'] not in ('Ollama','Whisper (PyTorch)') and not Path(r['path']).exists():raise HTTPException(410,'Model directory is no longer available')
  return model_row(r)
 ACTIVE_PROVIDER=None
 ACTIVE_MODEL_ID=None
@@ -157,10 +165,10 @@ def providers():return {'providers':provider_availability()}
 @app.post('/api/models/{mid}/select')
 def select_model(mid:str,provider:str='Ollama'):
  global SELECTED_MODEL_ID
- if provider not in ('Faster-Whisper','Ollama'):raise HTTPException(400,'Unknown provider')
+ if provider not in ('Whisper (PyTorch)','Ollama'):raise HTTPException(400,'Unknown provider')
  with connect() as c:r=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
  if not r:raise HTTPException(404,'Model not found')
- if provider!='Ollama' and not Path(r['path']).exists():raise HTTPException(410,'Model directory is no longer available')
+ if provider not in ('Ollama','Whisper (PyTorch)') and not Path(r['path']).exists():raise HTTPException(410,'Model directory is no longer available')
  if provider not in json.loads(r['providers_json'] or '[]'):raise HTTPException(422,f'Provider {provider} is incompatible or unavailable for this model')
  SELECTED_MODEL_ID=mid
  with connect() as c:c.execute('UPDATE models SET provider=? WHERE id=?',(provider,mid));c.execute('INSERT INTO model_selection(singleton,model_id,provider) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET model_id=excluded.model_id,provider=excluded.provider,updated_at=CURRENT_TIMESTAMP',(mid,provider))
@@ -170,7 +178,7 @@ def load(mid:str,device:str='cpu',dtype:str='auto',context_length:int=2048):
  global ACTIVE_PROVIDER,ACTIVE_MODEL_ID
  with connect() as c: row=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
  if not row:raise HTTPException(404,'Model not found')
- if row['provider']!='Ollama' and not Path(row['path']).exists():raise HTTPException(410,'Model directory is no longer available')
+ if row['provider'] not in ('Ollama','Whisper (PyTorch)') and not Path(row['path']).exists():raise HTTPException(410,'Model directory is no longer available')
  if row['provider'] not in json.loads(row['providers_json'] or '[]'):raise HTTPException(422,'No installed compatible provider for this model')
  try:
   with connect() as c:c.execute("UPDATE models SET status='loading',reason=NULL WHERE id=?",(mid,))
@@ -183,9 +191,9 @@ def load(mid:str,device:str='cpu',dtype:str='auto',context_length:int=2048):
    provider=OllamaProvider();provider.load_model(row['path'])
    mark_ollama_verified(True)
   elif psutil and row['size_bytes'] and row['size_bytes']>psutil.virtual_memory().available*0.85:raise RuntimeError('Model size exceeds 85% of currently available RAM; free memory or choose a smaller model.')
-  elif row['provider']=='Faster-Whisper':
-   from backend.providers.faster_whisper_provider import FasterWhisperProvider
-   provider=FasterWhisperProvider();provider.load_model(row['path'],device=device)
+  elif row['provider']=='Whisper (PyTorch)':
+   from backend.providers.torch_whisper_provider import TorchWhisperProvider
+   provider=TorchWhisperProvider();provider.load_model(row['path'].split('://',1)[-1],device=device)
   else:raise RuntimeError(f"Provider {row['provider']} is unsupported")
   ACTIVE_PROVIDER=provider;ACTIVE_MODEL_ID=mid
   with connect() as c:c.execute("UPDATE models SET status='loaded' WHERE id=?",(mid,))
@@ -242,16 +250,59 @@ def start_model_watch():
   for root in configured_model_roots():root.mkdir(parents=True,exist_ok=True);observer.schedule(handler,str(root),recursive=True)
   observer.daemon=True;observer.start();_model_observer=observer
  except Exception as e:print(f'Filesystem watcher unavailable; periodic scan remains active: {e}')
+_whisper_download_lock=threading.Lock()
+_whisper_download_started=False
+def _download_whisper_model():
+ try:
+  from backend.providers.torch_whisper_provider import TorchWhisperProvider
+  model_size=os.getenv('WHISPER_MODEL_SIZE','small').strip() or 'small'
+  TorchWhisperProvider().ensure_downloaded(model_size)
+  logger.info('PyTorch Whisper model %s is available in the provider cache',model_size)
+  try:scan_models()
+  except Exception as e:logger.warning('Model catalog refresh after Whisper download failed (%s)',type(e).__name__)
+ except Exception as e:
+  # Downloader exception text can include request URLs or credentials.
+  logger.warning('PyTorch Whisper startup download failed (%s)',type(e).__name__)
+def start_whisper_model_download():
+ global _whisper_download_started
+ if not provider_availability()['torch_whisper']['available']:return False
+ with _whisper_download_lock:
+  if _whisper_download_started:return False
+  _whisper_download_started=True
+ thread=threading.Thread(target=_download_whisper_model,name='torch-whisper-model-download',daemon=True)
+ thread.start()
+ return True
 @app.on_event('startup')
 async def model_discovery_startup():
  try:await asyncio.to_thread(scan_models);start_model_watch()
  except Exception as e:print(f'Initial model discovery failed: {e}')
+ start_whisper_model_download()
  asyncio.create_task(_periodic_model_scan())
+ asyncio.create_task(_scheduled_job_dispatcher())
 async def _periodic_model_scan():
  while True:
   await asyncio.sleep(int(os.getenv('LOCAL_CLIPPER_MODEL_SCAN_SECONDS','60')))
   try:await asyncio.to_thread(scan_models)
   except Exception as e:print(f'Periodic model scan failed: {e}')
+async def _scheduled_job_dispatcher():
+ while True:
+  try:
+   dispatch_scheduled_jobs()
+  except Exception as e:logger.warning('Scheduled render dispatcher failed (%s)',type(e).__name__)
+  await asyncio.sleep(2)
+def dispatch_scheduled_jobs(now=None):
+ now=now or __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat();dispatched=0
+ with connect() as c:due=c.execute("SELECT id,task_json FROM jobs WHERE kind='render' AND status='scheduled' AND scheduled_at<=? ORDER BY scheduled_at LIMIT 10",(now,)).fetchall()
+ for row in due:
+  if not row['task_json']:set_job(row['id'],status='error',error='Scheduled job is missing its saved render settings');continue
+  try:request=RenderRequest(**json.loads(row['task_json']))
+  except Exception:set_job(row['id'],status='error',error='Scheduled render settings could not be restored');continue
+  with connect() as c:c.execute("UPDATE jobs SET status='queued' WHERE id=? AND status='scheduled'",(row['id'],))
+  with connect() as c:queued=c.execute('SELECT status FROM jobs WHERE id=?',(row['id'],)).fetchone()
+  if queued and queued['status']=='queued':
+   set_job(row['id'],status='queued',scheduled_at=None)
+   _executor.submit(run_render,row['id'],request,row['id']+'.mp4');dispatched+=1
+ return dispatched
 @app.websocket('/ws/progress')
 async def ws_progress(ws:WebSocket):
  await ws.accept()
@@ -280,7 +331,7 @@ with connect() as c:
  c.execute('CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY,salt TEXT,password_hash TEXT)')
  c.execute('CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,username TEXT,created REAL)')
  c.execute("UPDATE jobs SET status='error',error='Process restarted before persisted job arguments were available' WHERE status IN ('queued','running')")
-class RenderRequest(BaseModel): video_id:str; start_time:float; end_time:float; title:str='clip'; ratio:str='9:16'; captions:list[dict]=[]; font_size:int=48; transition:str='fade'; fps:int=30
+class RenderRequest(BaseModel): video_id:str; start_time:float; end_time:float; title:str='clip'; ratio:str='9:16'; captions:list[dict]=[]; font_size:int=48; transition:str='fade'; fps:int=30; framing:str='crop'; visual_style:str='natural'
 class TranscriptRequest(BaseModel): video_id:str; model_id:str|None=None; model_size:str='small'; device:str='cpu'; compute_type:str='int8'; language:str|None=None; cpu_threads:int=4
 class HighlightRequest(BaseModel): video_id:str; count:int=5
 class ProjectCreate(BaseModel): name:str; video_ids:list[str]=[]
@@ -315,6 +366,11 @@ def list_highlights(vid:str):
 def set_job(jid:str,**kw):
  with connect() as c:
   for k,v in kw.items(): c.execute(f'UPDATE jobs SET {k}=? WHERE id=?',(v,jid))
+  if kw:
+   c.execute('CREATE TABLE IF NOT EXISTS job_events(id INTEGER PRIMARY KEY AUTOINCREMENT,job_id TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,level TEXT NOT NULL,message TEXT NOT NULL)')
+   level='error' if kw.get('status')=='error' else 'info'
+   message=kw.get('error') or ', '.join(f'{key}={value}' for key,value in kw.items())
+   c.execute('INSERT INTO job_events(job_id,level,message) VALUES(?,?,?)',(jid,level,str(message)[:1000]))
 def effective_renderer():
  requested=os.getenv('LOCAL_CLIPPER_RENDERER','remotion').strip().lower()
  if requested!='remotion':return 'ffmpeg'
@@ -325,18 +381,24 @@ def run_transcript(jid,req):
  global ACTIVE_INFERENCE_TASKS
  ACTIVE_INFERENCE_TASKS+=1
  set_job(jid,status='running',progress=1)
+ temporary_provider=None
  try:
   with connect() as c: row=c.execute('SELECT path FROM videos WHERE id=?',(req.video_id,)).fetchone()
   if not row: raise RuntimeError('Video not found')
   with connect() as c:model=c.execute('SELECT path,providers_json FROM models WHERE id=?',(req.model_id,)).fetchone()
-  if not model or 'Faster-Whisper' not in json.loads(model['providers_json'] or '[]'):raise RuntimeError('Selected model is not an available Faster-Whisper model')
-  opts=req.model_dump();opts['model_path']=model['path']
+  if not model or 'Whisper (PyTorch)' not in json.loads(model['providers_json'] or '[]'):raise RuntimeError('Selected model is not an available PyTorch Whisper model')
   if ACTIVE_MODEL_ID==req.model_id and ACTIVE_PROVIDER is not None and hasattr(ACTIVE_PROVIDER,'transcribe'):result=ACTIVE_PROVIDER.transcribe(Path(row['path']),req.language)
-  else:result=transcribe(Path(row['path']),opts)
+  else:
+   from backend.providers.torch_whisper_provider import TorchWhisperProvider
+   temporary_provider=TorchWhisperProvider()
+   temporary_provider.load_model(model['path'].split('://',1)[-1],device=req.device)
+   result=temporary_provider.transcribe(Path(row['path']),req.language)
   with connect() as c: c.execute('INSERT OR REPLACE INTO transcripts(video_id,language,data) VALUES(?,?,?)',(req.video_id,result['language'],json.dumps(result)))
   set_job(jid,status='complete',progress=100)
  except Exception as e:set_job(jid,status='error',progress=0,error=str(e)[:2000])
- finally:ACTIVE_INFERENCE_TASKS=max(0,ACTIVE_INFERENCE_TASKS-1)
+ finally:
+  if temporary_provider is not None:temporary_provider.unload_model()
+  ACTIVE_INFERENCE_TASKS=max(0,ACTIVE_INFERENCE_TASKS-1)
 def run_render(jid,req,outname):
  set_job(jid,status='running',progress=1)
  try:
@@ -344,8 +406,8 @@ def run_render(jid,req,outname):
   if not row: raise RuntimeError('Video not found')
   if req.end_time>(row['duration'] or 0): raise ValueError('Clip exceeds source duration')
   renderer=effective_renderer();set_job(jid,renderer=renderer)
-  if renderer in ('ffmpeg','ffmpeg-fallback'):render_cut(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time)
-  else:render_remotion(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time,ratio=getattr(req,'ratio','9:16'),captions=getattr(req,'captions',[]),title=getattr(req,'title','clip'),font_size=getattr(req,'font_size',48),transition=getattr(req,'transition','fade'),fps=getattr(req,'fps',30))
+  if renderer in ('ffmpeg','ffmpeg-fallback'):render_cut(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time,ratio=req.ratio,framing=req.framing,visual_style=req.visual_style)
+  else:render_remotion(Path(row['path']),safe_media_path(outname),req.start_time,req.end_time,ratio=getattr(req,'ratio','9:16'),captions=getattr(req,'captions',[]),title=getattr(req,'title','clip'),font_size=getattr(req,'font_size',48),transition=getattr(req,'transition','fade'),fps=getattr(req,'fps',30),framing=getattr(req,'framing','crop'),visual_style=getattr(req,'visual_style','natural'))
   set_job(jid,status='complete',progress=100)
  except Exception as e:set_job(jid,status='error',progress=0,error=str(e)[:2000])
 @app.post('/api/files/upload')
@@ -434,16 +496,16 @@ def enqueue_transcript(req:TranscriptRequest):
  with connect() as c:
   if req.model_id:model=c.execute('SELECT id,path,providers_json,complete FROM models WHERE id=?',(req.model_id,)).fetchone()
   else:
-   rows=c.execute("SELECT id,path,providers_json,complete FROM models WHERE format='CTranslate2' AND complete=1 ORDER BY size_bytes ASC,name COLLATE NOCASE ASC").fetchall()
-   available=[row for row in rows if 'Faster-Whisper' in json.loads(row['providers_json'] or '[]') and Path(row['path']).is_dir()]
+   rows=c.execute("SELECT id,path,providers_json,complete FROM models WHERE format='PyTorch Whisper' AND complete=1 ORDER BY size_bytes ASC,name COLLATE NOCASE ASC").fetchall()
+   available=[row for row in rows if 'Whisper (PyTorch)' in json.loads(row['providers_json'] or '[]') and row['path'].startswith('torch-whisper://')]
    model=next((row for row in available if row['id']==ACTIVE_MODEL_ID),None) or (available[0] if available else None)
    if not model:
-    detected=c.execute("SELECT COUNT(*) FROM models WHERE format='CTranslate2' AND complete=1").fetchone()[0]
-    if detected:raise HTTPException(503,'Whisper model files were detected, but the Faster-Whisper runtime is not installed or available.')
-    raise HTTPException(409,'No complete Faster-Whisper model was detected under LOCAL_CLIPPER_MODEL_ROOTS.')
+    detected=c.execute("SELECT COUNT(*) FROM models WHERE format='PyTorch Whisper' AND complete=1").fetchone()[0]
+    if detected:raise HTTPException(503,'Whisper is configured, but the PyTorch Whisper runtime is not installed or available.')
+    raise HTTPException(409,'No PyTorch Whisper model is configured. Check WHISPER_MODEL_SIZE and the torch runtime.')
  if not model:raise HTTPException(404,'Whisper model not found')
- if not model['complete'] or 'Faster-Whisper' not in json.loads(model['providers_json'] or '[]'):raise HTTPException(503,'Detected Whisper model is not ready; check its files and Faster-Whisper runtime.')
- if not Path(model['path']).is_dir():raise HTTPException(410,'Detected Whisper model folder is no longer available; rescan model roots.')
+ if not model['complete'] or 'Whisper (PyTorch)' not in json.loads(model['providers_json'] or '[]'):raise HTTPException(503,'PyTorch Whisper runtime is not ready; install requirements-ai.txt.')
+ if not model['path'].startswith('torch-whisper://'):raise HTTPException(410,'Whisper model configuration is no longer available; rescan models.')
  req.model_id=model['id']
  jid=str(uuid.uuid4())
  with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'transcription','queued',0))
@@ -459,16 +521,43 @@ def enqueue_render(req:RenderRequest):
  if req.start_time<0 or req.end_time<=req.start_time:raise HTTPException(400,'Invalid clip timestamps')
  if req.ratio not in ('9:16','16:9','1:1') or req.fps not in (24,25,30,50,60):raise HTTPException(422,'Unsupported render format')
  if req.transition not in ('cut','fade','slide'):raise HTTPException(422,'Unsupported transition')
+ if req.framing not in ('crop','blur','contain'):raise HTTPException(422,'Unsupported framing mode')
+ if req.visual_style not in ('natural','warm','cinematic','monochrome'):raise HTTPException(422,'Unsupported visual style')
  if len(req.captions)>500:raise HTTPException(422,'Too many subtitle segments')
  jid=str(uuid.uuid4());outname=f'{jid}.mp4'
  with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'render','queued',0))
  _executor.submit(run_render,jid,req,outname)
  return {'id':jid,'status':'queued','output':outname}
+class ScheduledRenderRequest(BaseModel):render:RenderRequest;scheduled_at:str
+@app.post('/api/render/schedule')
+def schedule_render(req:ScheduledRenderRequest):
+ if req.render.start_time<0 or req.render.end_time<=req.render.start_time:raise HTTPException(400,'Invalid clip timestamps')
+ if req.render.ratio not in ('9:16','16:9','1:1') or req.render.fps not in (24,25,30,50,60):raise HTTPException(422,'Unsupported render format')
+ if req.render.transition not in ('cut','fade','slide') or req.render.framing not in ('crop','blur','contain') or req.render.visual_style not in ('natural','warm','cinematic','monochrome'):raise HTTPException(422,'Unsupported render settings')
+ try:when=__import__('datetime').datetime.fromisoformat(req.scheduled_at.replace('Z','+00:00'))
+ except ValueError:raise HTTPException(422,'scheduled_at must be an ISO 8601 date and time with timezone')
+ if when.tzinfo is None:raise HTTPException(422,'scheduled_at must include a timezone')
+ now=__import__('datetime').datetime.now(__import__('datetime').timezone.utc)
+ if when.astimezone(__import__('datetime').timezone.utc)<=now:raise HTTPException(422,'scheduled_at must be in the future')
+ if when.astimezone(__import__('datetime').timezone.utc)>now+__import__('datetime').timedelta(days=30):raise HTTPException(422,'scheduled render can be at most 30 days ahead')
+ with connect() as c:
+  video=c.execute('SELECT duration FROM videos WHERE id=?',(req.render.video_id,)).fetchone()
+ if not video:raise HTTPException(404,'Video not found')
+ if video['duration'] and req.render.end_time>video['duration']:raise HTTPException(400,'Clip exceeds source duration')
+ jid=str(uuid.uuid4());scheduled=when.astimezone(__import__('datetime').timezone.utc).isoformat()
+ with connect() as c:c.execute("INSERT INTO jobs(id,kind,status,progress,scheduled_at,task_json) VALUES(?,?,?,?,?,?)",(jid,'render','scheduled',0,scheduled,req.render.model_dump_json()))
+ set_job(jid,status='scheduled',scheduled_at=scheduled)
+ return {'id':jid,'status':'scheduled','scheduled_at':scheduled,'output':jid+'.mp4'}
 @app.get('/api/jobs/{jid}')
 def job_detail(jid:str):
  with connect() as c:r=c.execute('SELECT * FROM jobs WHERE id=?',(jid,)).fetchone()
  if not r:raise HTTPException(404,'Job not found')
  return dict(r)
+@app.get('/api/jobs/{jid}/logs')
+def job_logs(jid:str):
+ with connect() as c:
+  if not c.execute('SELECT 1 FROM jobs WHERE id=?',(jid,)).fetchone():raise HTTPException(404,'Job not found')
+  return {'logs':[dict(r) for r in c.execute('SELECT created_at,level,message FROM job_events WHERE job_id=? ORDER BY id',(jid,))]}
 @app.get('/api/storage')
 def storage():
  total=sum(x.stat().st_size for x in ROOT.iterdir() if x.is_file());return {'media_bytes':total,'media_path':'managed media directory'}
@@ -546,10 +635,12 @@ def editor_ai_edit(video_id:str,req:AIEditRequest):
  system_prompt=('You are the Remotion AI video editor for LOCAL-CLIP-AI. Plan practical short-form edits from the supplied transcript. '
   'Return only JSON, never JSX, TSX, markdown, code, invented quotes, or unsupported Remotion APIs. '
   'The application applies your plan to its existing Remotion composition. Use only transcript-supported moments and timestamps, '
-  'keep all clips inside the source duration, and use only cut, fade, or slide transitions.')
+  'keep all clips inside the source duration, and use only cut, fade, or slide transitions. '
+  'For framing choose crop (fill vertical frame), blur (soft blurred background with full source centered), or contain (letterbox). '
+  'For visual_style choose natural, warm, cinematic, or monochrome. Never return code or unsupported values.')
  prompt=(f"Source: {video['name']} ({duration:.2f} seconds). Requested output: {req.count} clips, {req.fps} FPS.\n"
   f"Creator instructions: {instruction}\nTimestamped transcript:\n{timestamped[:18000]}\n\n"
-  'Return exactly this JSON schema: {"clips":[{"start_time":number,"end_time":number,"title":string,"overlay_text":string,"transition":"cut|fade|slide","font_size":number}]}. '
+  'Return exactly this JSON schema: {"clips":[{"start_time":number,"end_time":number,"title":string,"overlay_text":string,"transition":"cut|fade|slide","font_size":number,"framing":"crop|blur|contain","visual_style":"natural|warm|cinematic|monochrome"}]}. '
   'Choose 1 to the requested number of distinct clips, each 3 to 60 seconds when source duration permits. Use source seconds. '
   'Keep overlay text brief and avoid changing the meaning of spoken words. Do not include captions; the app builds them from transcript timestamps.')
  raw=''
@@ -569,6 +660,10 @@ def editor_ai_edit(video_id:str,req:AIEditRequest):
     if end-start<1:continue
     transition=clip.get('transition','fade')
     if transition not in ('cut','fade','slide'):transition='fade'
+    framing=clip.get('framing','crop')
+    if framing not in ('crop','blur','contain'):framing='crop'
+    visual_style=clip.get('visual_style','natural')
+    if visual_style not in ('natural','warm','cinematic','monochrome'):visual_style='natural'
     font_size=max(24,min(96,int(clip.get('font_size',48))))
     captions=[]
     for segment in segments:
@@ -579,7 +674,7 @@ def editor_ai_edit(video_id:str,req:AIEditRequest):
       captions.append({'start':round(caption_start-start,3),'end':round(caption_end-start,3),'text':caption_text[:500]})
     items.append({'id':str(uuid.uuid4()),'src':f'/api/files/{video_id}/stream','start':round(start,3),'end':round(end,3),
      'title':str(clip.get('title','Short clip'))[:120],'text':str(clip.get('overlay_text',''))[:300],
-     'track':'video','transition':transition,'fontSize':font_size,'captions':captions})
+     'track':'video','transition':transition,'fontSize':font_size,'framing':framing,'visualStyle':visual_style,'captions':captions})
    if items:break
    raise ValueError('No clips had valid timestamps')
   except (ValueError,TypeError,KeyError,json.JSONDecodeError):
@@ -596,3 +691,91 @@ def editor_timeline_put(video_id:str,payload:TimelinePayload):
   if not c.execute('SELECT 1 FROM videos WHERE id=?',(video_id,)).fetchone():raise HTTPException(404,'Video not found')
   c.execute('INSERT INTO editor_timelines(video_id,fps,data) VALUES(?,?,?) ON CONFLICT(video_id) DO UPDATE SET fps=excluded.fps,data=excluded.data,updated_at=CURRENT_TIMESTAMP',(video_id,payload.fps,json.dumps(payload.items)))
  return {'saved':True,'items':len(payload.items)}
+
+# YouTube Studio metadata is generated from an existing local transcript and the active Ollama provider.
+class YouTubeStudioRequest(BaseModel):video_id:str;instruction:str='Create a clear, clickable YouTube package for this video.'
+@app.post('/api/studio/generate')
+def youtube_studio_generate(req:YouTubeStudioRequest):
+ if ACTIVE_PROVIDER is None or not hasattr(ACTIVE_PROVIDER,'generate_stream'):raise HTTPException(503,'Load the configured Ollama model before generating YouTube metadata')
+ if len(req.instruction.strip())>1000:raise HTTPException(422,'Studio instructions must be at most 1000 characters')
+ with connect() as c:
+  video=c.execute('SELECT name,duration FROM videos WHERE id=?',(req.video_id,)).fetchone()
+  transcript=c.execute('SELECT data FROM transcripts WHERE video_id=?',(req.video_id,)).fetchone()
+ if not video:raise HTTPException(404,'Video not found')
+ segments=json.loads(transcript['data']).get('segments',[]) if transcript else []
+ transcript_text='\n'.join(f"[{float(s.get('start',0)):.1f}-{float(s.get('end',0)):.1f}] {str(s.get('text','')).strip()}" for s in segments if str(s.get('text','')).strip())
+ has_transcript=bool(transcript_text)
+ if not transcript_text:transcript_text=f"Transcript unavailable. Use only the source filename as context: {video['name']}"
+ system_prompt=('You are a YouTube channel editor. Write accurate, engaging metadata grounded only in the supplied video transcript. '
+  'Do not invent claims, names, events, or chapter content. Return one JSON object only, with titles (5 strings), description (string), tags (up to 12 strings), '
+  'and chapters (objects with time in source seconds and title). Add chapters only when transcript timestamps support them.')
+ prompt=(f"Video: {video['name']}\nDuration seconds: {float(video['duration'] or 0):.2f}\nCreator instruction: {req.instruction.strip() or 'Create useful YouTube metadata.'}\n"
+  f"Transcript:\n{transcript_text[:16000]}\n\nReturn JSON: {{\"titles\":[...],\"description\":\"...\",\"tags\":[...],\"chapters\":[{{\"time\":0,\"title\":\"...\"}}]}}")
+ raw='';data=None
+ for attempt in range(2):
+  try:
+   raw=''.join(ACTIVE_PROVIDER.generate_stream(prompt+('\nPrevious response was invalid. Return valid JSON only.' if attempt else ''),max_new_tokens=900,system_prompt=system_prompt))
+   first=raw.find('{');last=raw.rfind('}')+1
+   data=json.loads(raw[first:last]) if first>=0 and last>first else None
+   if not isinstance(data,dict):raise ValueError('Missing JSON object')
+   titles=[]
+   for title in data.get('titles',[]):
+    value=str(title).strip()[:120]
+    if value and value.casefold() not in {x.casefold() for x in titles}:titles.append(value)
+   description=str(data.get('description','')).strip()[:5000]
+   if not titles or not description:raise ValueError('Titles and description are required')
+   tags=[]
+   for tag in data.get('tags',[]):
+    value=str(tag).strip().lstrip('#')[:40]
+    if value and value.casefold() not in {x.casefold() for x in tags}:tags.append(value)
+   chapters=[]
+   duration=float(video['duration'] or 0)
+   for chapter in data.get('chapters',[]):
+    try:time_value=float(chapter.get('time',0));title=str(chapter.get('title','')).strip()[:100]
+    except (AttributeError,TypeError,ValueError):continue
+    if math.isfinite(time_value) and 0<=time_value<duration and title:chapters.append({'time':round(time_value,1),'title':title})
+   chapters.sort(key=lambda x:x['time'])
+   return {'video_id':req.video_id,'titles':titles[:10],'description':description,'tags':tags[:12],'chapters':chapters[:40],'source':'ollama-transcript' if has_transcript else 'ollama-filename'}
+  except HTTPException:raise
+  except Exception as e:
+   if attempt:
+    logger.warning('YouTube Studio generation failed (%s)',type(e).__name__)
+    raise HTTPException(502,'Ollama did not return valid YouTube metadata JSON') from None
+
+class UGCRequest(BaseModel):product:str;audience:str='';tone:str='energetic';duration_seconds:int=30;video_id:str|None=None
+@app.post('/api/ugc/generate')
+def ugc_generate(req:UGCRequest):
+ if ACTIVE_PROVIDER is None or not hasattr(ACTIVE_PROVIDER,'generate_stream'):raise HTTPException(503,'Load the configured Ollama model before generating an AI UGC script')
+ product=req.product.strip();audience=req.audience.strip();tone=req.tone.strip()
+ if not product or len(product)>2000:raise HTTPException(422,'Product brief must contain 1 to 2000 characters')
+ if len(audience)>300 or len(tone)>80:raise HTTPException(422,'Audience or tone is too long')
+ if req.duration_seconds not in (15,20,30,45,60):raise HTTPException(422,'UGC duration must be 15, 20, 30, 45, or 60 seconds')
+ video=None
+ if req.video_id:
+  with connect() as c:video=c.execute('SELECT name,duration FROM videos WHERE id=?',(req.video_id,)).fetchone()
+  if not video:raise HTTPException(404,'Video not found')
+ system_prompt=('You are a short-form UGC ad scriptwriter. Write a truthful script only from the product facts the creator supplied; never invent proof, prices, guarantees, or product capabilities. '
+  'Return JSON only with hook, script, cta, and scenes. Each scene has start_time, end_time, narration, overlay_text, visual_direction. Keep overlay text short, narration natural, and all timestamps in seconds.')
+ prompt=(f"Product facts/brief: {product}\nAudience: {audience or 'general audience'}\nTone: {tone or 'friendly'}\nRequested duration: {req.duration_seconds} seconds.\n"
+  'Create 3 to 6 scenes with a strong opening hook, problem/context, product value grounded in the supplied facts, and a clear CTA. '
+  'Return schema: {"hook":"...","script":"full narration","cta":"...","scenes":[{"start_time":0,"end_time":5,"narration":"...","overlay_text":"...","visual_direction":"..."}]}')
+ if video:prompt+=f"\nAn uploaded source video is available: {video['name']}; its duration is {float(video['duration'] or 0):.2f} seconds. Keep scenes within it."
+ raw=''
+ try:
+  raw=''.join(ACTIVE_PROVIDER.generate_stream(prompt,max_new_tokens=1000,system_prompt=system_prompt))
+  first=raw.find('{');last=raw.rfind('}')+1
+  data=json.loads(raw[first:last]) if first>=0 and last>first else None
+  if not isinstance(data,dict):raise ValueError('missing JSON object')
+  scenes=[];maximum=min(float(req.duration_seconds),float(video['duration'] or req.duration_seconds)) if video else float(req.duration_seconds)
+  for scene in data.get('scenes',[])[:8]:
+   start=max(0.0,float(scene.get('start_time',0)));end=min(maximum,float(scene.get('end_time',0)))
+   narration=str(scene.get('narration','')).strip()[:800];overlay=str(scene.get('overlay_text','')).strip()[:100];visual=str(scene.get('visual_direction','')).strip()[:300]
+   if end<=start or not narration:continue
+   scenes.append({'id':str(uuid.uuid4()),'start':round(start,2),'end':round(end,2),'narration':narration,'overlay_text':overlay,'visual_direction':visual})
+  if not scenes:raise ValueError('no valid scenes')
+  scenes.sort(key=lambda item:item['start'])
+  return {'hook':str(data.get('hook','')).strip()[:300],'script':str(data.get('script','')).strip()[:5000],'cta':str(data.get('cta','')).strip()[:300],'scenes':scenes,'video_id':req.video_id,'duration_seconds':req.duration_seconds,'source':'ollama-ugc-script'}
+ except HTTPException:raise
+ except Exception as e:
+  logger.warning('AI UGC script generation failed (%s)',type(e).__name__)
+  raise HTTPException(502,'Ollama did not return a valid UGC script') from None

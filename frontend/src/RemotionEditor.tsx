@@ -13,6 +13,8 @@ type Item = {
   track: string;
   transition?: 'cut' | 'fade' | 'slide';
   fontSize?: number;
+  framing?: 'crop' | 'blur' | 'contain';
+  visualStyle?: 'natural' | 'warm' | 'cinematic' | 'monochrome';
   captions?: Caption[];
 };
 type Props = {
@@ -64,7 +66,7 @@ export default function RemotionEditor({ videoUrl, fileId, onExport }: Props) {
   const addClip = () => {
     const item: Item = {
       id: crypto.randomUUID(), src: videoUrl, start: 0, end: 30,
-      title: 'New clip', text: '', track: 'video', transition: 'fade', fontSize: 48, captions: [],
+      title: 'New clip', text: '', track: 'video', transition: 'fade', fontSize: 48, framing: 'crop', visualStyle: 'natural', captions: [],
     };
     setItems(previous => [...previous, item]);
     setActive(item.id);
@@ -103,6 +105,8 @@ export default function RemotionEditor({ videoUrl, fileId, onExport }: Props) {
     captions: current?.captions || [],
     fontSize: current?.fontSize || 48,
     transition: current?.transition || 'fade',
+    framing: current?.framing || 'crop',
+    visualStyle: current?.visualStyle || 'natural',
     ratio: '9:16',
   }), [current, videoUrl]);
 
@@ -137,6 +141,8 @@ export default function RemotionEditor({ videoUrl, fileId, onExport }: Props) {
         <label>Title<input value={current.title} onChange={event => update('title', event.target.value)} /></label>
         <label>Overlay text<input value={current.text} onChange={event => update('text', event.target.value)} /></label>
         <label>Transition<select value={current.transition || 'fade'} onChange={event => update('transition', event.target.value)}><option value="cut">Cut</option><option value="fade">Fade</option><option value="slide">Slide</option></select></label>
+        <label>Framing<select value={current.framing || 'crop'} onChange={event => update('framing', event.target.value)}><option value="crop">Vertical crop</option><option value="blur">Blurred fill</option><option value="contain">Contain</option></select></label>
+        <label>Visual style<select value={current.visualStyle || 'natural'} onChange={event => update('visualStyle', event.target.value)}><option value="natural">Natural</option><option value="warm">Warm</option><option value="cinematic">Cinematic</option><option value="monochrome">Monochrome</option></select></label>
         <label>Text size<input type="number" min="24" max="96" value={current.fontSize || 48} onChange={event => update('fontSize', Number(event.target.value))} /></label>
         <button onClick={() => { setItems(previous => previous.filter(item => item.id !== current.id)); setActive(''); }}>Delete clip</button>
       </> : <p>Select a timeline item</p>}</aside>

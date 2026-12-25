@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend import main
-from backend.services import ROOT,render_remotion
+from backend.services import ROOT,render_cut,render_remotion
 
 
 class RenderPipelineTests(unittest.TestCase):
@@ -19,9 +19,10 @@ class RenderPipelineTests(unittest.TestCase):
     props_path=Path(command[command.index('--props')+1]);captured['props']=json.loads(props_path.read_text());captured['command']=command
     return subprocess.CompletedProcess(command,0,'','')
    with patch('backend.services.subprocess.run',side_effect=fake_run):
-    render_remotion(source,output,2,8,ratio='9:16',captions=[{'start':0,'end':1,'text':'Hook'}],title='Overlay',font_size=56,transition='slide',fps=25)
+    render_remotion(source,output,2,8,ratio='9:16',captions=[{'start':0,'end':1,'text':'Hook'}],title='Overlay',font_size=56,transition='slide',fps=25,framing='blur',visual_style='cinematic')
    self.assertEqual(captured['props']['captions'],[{'start':0,'end':1,'text':'Hook'}])
    self.assertEqual(captured['props']['title'],'Overlay');self.assertEqual(captured['props']['fontSize'],56)
+   self.assertEqual(captured['props']['framing'],'blur');self.assertEqual(captured['props']['visualStyle'],'cinematic')
    self.assertEqual(captured['props']['transition'],'slide');self.assertEqual(captured['command'][captured['command'].index('--fps')+1],'25')
 
  def test_configured_remotion_render_produces_playable_mp4_on_current_runtime(self):
@@ -38,13 +39,28 @@ class RenderPipelineTests(unittest.TestCase):
      connection.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(job_id,'render','queued',0))
      connection.execute('INSERT INTO videos(id,path,duration) VALUES(?,?,?)',(token,str(source),2))
     with patch.object(main,'DB',database),patch.dict('os.environ',{'LOCAL_CLIPPER_RENDERER':'remotion'}):
-     main.run_render(job_id,main.RenderRequest(video_id=token,start_time=0,end_time=1.5,title='test'),output_name)
+     main.run_render(job_id,main.RenderRequest(video_id=token,start_time=0,end_time=1.5,title='test',framing='blur',visual_style='warm'),output_name)
     with sqlite3.connect(database) as connection:status,renderer=connection.execute('SELECT status,renderer FROM jobs WHERE id=?',(job_id,)).fetchone()
     self.assertEqual(status,'complete');self.assertIn(renderer,('remotion','ffmpeg-fallback'));self.assertTrue(output.is_file())
     probe=subprocess.run(['ffprobe','-v','error','-show_entries','format=duration:stream=codec_name','-of','json',str(output)],capture_output=True,text=True,check=True,timeout=30)
     data=json.loads(probe.stdout);self.assertTrue(any(x.get('codec_name')=='h264' for x in data['streams']));self.assertGreater(float(data['format']['duration']),1)
   finally:
    source.unlink(missing_ok=True);output.unlink(missing_ok=True)
+
+ def test_unsupported_visual_preset_is_rejected(self):
+  with self.assertRaises(main.HTTPException) as error:
+   main.enqueue_render(main.RenderRequest(video_id='v',start_time=0,end_time=1,visual_style='arbitrary-filter'))
+  self.assertEqual(error.exception.status_code,422)
+
+ def test_ffmpeg_framing_presets_produce_vertical_mp4(self):
+  with tempfile.TemporaryDirectory() as folder:
+   root=Path(folder);source=root/'source.mp4'
+   subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','testsrc2=size=320x180:rate=12','-t','1','-c:v','libx264','-pix_fmt','yuv420p',str(source)],check=True,timeout=30)
+   for framing in ('crop','blur','contain'):
+    output=root/f'{framing}.mp4';render_cut(source,output,0,.8,framing=framing,visual_style='monochrome')
+    probe=subprocess.run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',str(output)],capture_output=True,text=True,check=True,timeout=30)
+    stream=json.loads(probe.stdout)['streams'][0]
+    self.assertEqual((stream['width'],stream['height']),(720,1280),framing)
 
 
 if __name__=='__main__':unittest.main()

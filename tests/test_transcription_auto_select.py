@@ -22,11 +22,13 @@ class TranscriptionAutoSelectTests(unittest.TestCase):
  def tearDown(self):
   self.active_patch.stop();self.submit_patch.stop();self.db_patch.stop();self.temp.cleanup()
 
- def add_model(self,model_id,name,size,providers=('Faster-Whisper',)):
-  folder=self.root/name;folder.mkdir()
+ def add_model(self,model_id,name,size,providers=('Whisper (PyTorch)',)):
   with sqlite3.connect(self.db) as connection:
-   connection.execute('INSERT INTO models VALUES(?,?,?,?,?,?,?)',(model_id,name,str(folder),'CTranslate2',size,json.dumps(list(providers)),1))
-  return folder
+   connection.execute('INSERT INTO models VALUES(?,?,?,?,?,?,?)',(model_id,name,'torch-whisper://'+name.split('-')[-1],'PyTorch Whisper',size,json.dumps(list(providers)),1))
+
+ def add_provider_model(self,model_id='provider-small'):
+  with sqlite3.connect(self.db) as connection:
+   connection.execute('INSERT INTO models VALUES(?,?,?,?,?,?,?)',(model_id,'Whisper PyTorch small','torch-whisper://small','PyTorch Whisper',0,json.dumps(['Whisper (PyTorch)']),1))
 
  def test_transcription_automatically_selects_smallest_ready_model(self):
   self.add_model('large','whisper-large',1000);self.add_model('small','whisper-small',100)
@@ -46,7 +48,12 @@ class TranscriptionAutoSelectTests(unittest.TestCase):
 
  def test_missing_model_reports_no_detected_model(self):
   with self.assertRaises(HTTPException) as error:main.enqueue_transcript(main.TranscriptRequest(video_id='video-1'))
-  self.assertEqual(error.exception.status_code,409);self.assertIn('No complete Faster-Whisper model',error.exception.detail)
+  self.assertEqual(error.exception.status_code,409);self.assertIn('No PyTorch Whisper model is configured',error.exception.detail)
+
+ def test_provider_managed_model_is_selected_without_local_folder(self):
+  self.add_provider_model()
+  main.enqueue_transcript(main.TranscriptRequest(video_id='video-1'))
+  self.assertEqual(self.submit.call_args.args[2].model_id,'provider-small')
 
 
 if __name__=='__main__':unittest.main()

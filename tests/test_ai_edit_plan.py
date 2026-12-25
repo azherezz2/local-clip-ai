@@ -25,7 +25,7 @@ class AIEditPlanTests(unittest.TestCase):
    connection.execute('CREATE TABLE editor_timelines(video_id TEXT PRIMARY KEY,fps INTEGER,data TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
    connection.execute('INSERT INTO videos(id,name,duration) VALUES(?,?,?)',('video-1','source.mp4',10))
    connection.execute('INSERT INTO transcripts(video_id,language,data) VALUES(?,?,?)',('video-1','en',json.dumps({'segments':[{'start':2,'end':3,'text':'First line.'},{'start':4.5,'end':5.4,'text':'Second line.'}]})))
-  self.fake=FakeEditorProvider(json.dumps({'clips':[{'start_time':2.2,'end_time':5.2,'title':'A good hook','overlay_text':'Watch this','transition':'slide','font_size':56}]}))
+  self.fake=FakeEditorProvider(json.dumps({'clips':[{'start_time':2.2,'end_time':5.2,'title':'A good hook','overlay_text':'Watch this','transition':'slide','font_size':56,'framing':'blur','visual_style':'cinematic'}]}))
   self.db_patch=patch.object(main,'DB',self.db);self.provider_patch=patch.object(main,'ACTIVE_PROVIDER',self.fake)
   self.db_patch.start();self.provider_patch.start();self.client=TestClient(main.app)
 
@@ -38,6 +38,7 @@ class AIEditPlanTests(unittest.TestCase):
   payload=response.json();self.assertEqual(payload['source'],'ollama-edit-plan');self.assertEqual(payload['fps'],30)
   item=payload['items'][0]
   self.assertEqual((item['start'],item['end']),(2.2,5.2));self.assertEqual(item['transition'],'slide')
+  self.assertEqual((item['framing'],item['visualStyle']),('blur','cinematic'))
   self.assertEqual(item['captions'],[{'start':0.0,'end':0.8,'text':'First line.'},{'start':2.3,'end':3.0,'text':'Second line.'}])
   self.assertIn('never JSX, TSX',self.fake.calls[0][1]['system_prompt']);self.assertEqual(self.fake.calls[0][1]['max_new_tokens'],700)
   with sqlite3.connect(self.db) as connection:

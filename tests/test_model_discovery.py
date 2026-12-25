@@ -16,12 +16,12 @@ class DiscoveryTests(unittest.TestCase):
   self.assertEqual(m['format'],'GGUF');self.assertEqual(m['providers'],[]);self.assertEqual(m['status'],'unsupported')
  def test_incomplete_transformers_detected(self):
   d=self.root/'partial';self.write(d,'config.json',b'{"model_type":"llama"}');self.write(d,'tokenizer.json');m=discover_models(self.root)[0];self.assertFalse(m['complete']);self.assertEqual(m['status'],'incomplete')
- def test_faster_whisper_directory(self):
-  d=self.root/'whisper-small';self.write(d,'config.json',b'{"model_type":"whisper"}');self.write(d,'model.bin',b'weights');self.write(d,'tokenizer.json');self.write(d,'preprocessor_config.json',b'{}');m=discover_models(self.root)[0];self.assertEqual(m['format'],'CTranslate2');self.assertEqual(m['classification'],'Speech Recognition');self.assertTrue(m['complete'])
+ def test_pytorch_whisper_checkpoint_directory(self):
+  d=self.root/'whisper-small';self.write(d,'config.json',b'{"model_type":"whisper"}');self.write(d,'model.bin',b'weights');self.write(d,'tokenizer.json');self.write(d,'preprocessor_config.json',b'{}');m=discover_models(self.root)[0];self.assertEqual(m['format'],'PyTorch Whisper');self.assertEqual(m['classification'],'Speech Recognition');self.assertTrue(m['complete'])
  def test_dummy_whisper_model_is_detected_even_without_runtime(self):
-  d=self.root/'faster-whisper-small';self.write(d,'config.json',b'{"model_type":"whisper"}');self.write(d,'model.bin',b'dummy model bytes');self.write(d,'tokenizer.json',b'{}');self.write(d,'preprocessor_config.json',b'{}')
+  d=self.root/'whisper-pytorch-small';self.write(d,'config.json',b'{"model_type":"whisper"}');self.write(d,'model.bin',b'dummy model bytes');self.write(d,'tokenizer.json',b'{}');self.write(d,'preprocessor_config.json',b'{}')
   with patch('backend.model_discovery._spec',return_value=False):m=discover_models(self.root)[0]
-  self.assertEqual(m['format'],'CTranslate2');self.assertTrue(m['complete']);self.assertEqual(m['providers'],[]);self.assertEqual(m['status'],'unsupported');self.assertIn('faster-whisper package is not installed',m['reason'])
+  self.assertEqual(m['format'],'PyTorch Whisper');self.assertTrue(m['complete']);self.assertEqual(m['providers'],[]);self.assertEqual(m['status'],'unsupported');self.assertIn('PyTorch Whisper runtime is not installed',m['reason'])
  def test_invalid_metadata_is_not_complete(self):
   d=self.root/'broken';self.write(d,'config.json',b'{');self.write(d,'tokenizer.json');self.write(d,'model.safetensors');m=discover_models(self.root)[0];self.assertFalse(m['complete']);self.assertIn('Invalid config',m['reason'])
  def test_native_checkpoint_requires_implementation(self):

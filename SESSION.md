@@ -447,3 +447,234 @@ Remove manual Whisper model choice and automatically use a detected ready model.
 
 ## Last Updated
 2026-12-25 22:21 WIB
+
+## Current Status
+Whisper no longer needs a model folder configured in `.env`. The provider registers the configured model size as a virtual model, starts a background download into Faster-Whisper's own cache during application startup when the runtime is installed, and can load or transcribe using that model size. A real model download was not run in this environment.
+
+## Current Task
+Integrate the OpenShorts project's user-facing features into LOCAL-CLIP-AI and modernize the web UI. Inspect the upstream project first, map its features against existing functionality, then implement and test each integrated feature.
+
+## Completed
+- Removed `LOCAL_CLIPPER_MODEL_ROOTS` from `.env` and `.env.example`; the app uses its internal default local discovery folder without exposing a path setting.
+- Added `WHISPER_MODEL_SIZE` (default `small`) to `.env.example` as the model choice, not a filesystem location.
+- Added provider-owned model download through `faster_whisper.utils.download_model`; startup triggers one non-blocking download thread when Faster-Whisper is installed.
+- Added virtual `faster-whisper://<size>` catalog support and automatic selection without requiring an already-populated local model folder.
+- Updated transcription and model load routes to pass provider-managed model sizes directly to Faster-Whisper.
+- Removed setup-time model downloading from `setup.sh`; setup installs the runtime and explains that app startup downloads the model.
+- Updated UI status text to describe provider-managed automatic download.
+- Added tests for provider download API, virtual model loading, and automatic selection. Project Python suite: 36 passed. Python compileall, `bash -n setup.sh`, and scoped `git diff --check` passed. Frontend TypeScript/Vite production build passed (2,009 modules; existing >500 kB bundle warning).
+
+## Current Changes
+- Model storage is delegated to Faster-Whisper's standard provider cache. The app's own `./models` folder remains only for local discovery; it is no longer configurable through `.env`.
+- Startup download is asynchronous and guarded to start once per process. Download failures are logged by exception type only to avoid printing potentially sensitive request details.
+
+## Issues / Bugs
+- A real Whisper model download and transcription were not verified: this environment does not currently have the optional Faster-Whisper runtime installed, so startup skips model download. Install `requirements-ai.txt` on a supported Python runtime to enable it.
+- Public GitHub page lookup for `mutonby/openshorts` returned an authentication error from the browsing service. Need fetch/inspect the upstream repository using an available Git/network path before implementing the user's newly requested integration.
+- Frontend build retains the large-chunk warning.
+- Whole-repository `git diff --check` may still report the unrelated dirty `.gitignore`; the scoped check for this task passed.
+
+## Files Modified
+- `.env.example`
+- `backend/main.py`
+- `backend/providers/faster_whisper_provider.py`
+- `frontend/src/App.tsx`
+- `setup.sh`
+- `tests/test_faster_whisper_provider.py` (new)
+- `tests/test_remote_ollama_catalog.py`
+- `tests/test_transcription_auto_select.py`
+- `SESSION.md`
+
+## Next Steps
+- Obtain upstream `mutonby/openshorts` contents; inventory features and compare with this app before coding.
+- Integrate missing compatible features without removing existing LOCAL-CLIP-AI workflows, modernize the UI, and test each feature that can run locally.
+- On a supported machine with Faster-Whisper installed, verify first-start cache download and actual transcription.
+
+## Important Decisions
+- Do not configure a model filesystem path in `.env`; use `WHISPER_MODEL_SIZE` plus provider-managed cache.
+- Keep application startup responsive by downloading the Whisper model in a daemon thread; transcription can also lazily download through `WhisperModel(size)` if a user starts it before warm-up completes.
+- No OpenShorts feature claims or code integration until the source repository is inspected.
+
+## Last Updated
+2026-12-25 23:06 WIB
+
+## Current Status
+The public OpenShorts repository was cloned for read-only inspection at commit `dd8d48a` (OpenShorts README declares MIT). LOCAL-CLIP-AI now has a local YouTube Studio workflow and Remotion/FFmpeg framing plus visual-style presets. Core Clip Generator, Ollama AI edit, transcript captions, project management, and rendering already existed in this repository and remain in place.
+
+## Current Task
+Continue integrating OpenShorts features in staged, testable pieces. Map features against this app, then add locally supportable workflows while preserving the Ollama-only AI provider requirement.
+
+## Completed
+- Read upstream README and inspected its API/UI feature areas. Main advertised areas include Clip Generator, AI Shorts (third-party actor/video/voice services), YouTube Studio, social posting and scheduling, analytics, MCP/API, and hosted Autopilot.
+- Added a YouTube Studio page backed by `POST /api/studio/generate`. It uses the active Ollama stream provider, grounds title ideas, tags, description, and chapters in the saved transcript (or filename when no transcript exists), validates/cleans model output, and rejects malformed output instead of returning false success.
+- Added browser-side thumbnail composer: choose a source frame, overlay the selected title, and download a 1280x720 JPEG.
+- Added the Studio page's direction prompt, EN/ID page labels and subtitles, and polished responsive Studio surfaces and controls.
+- Added `crop`, `blur`, and `contain` vertical framing plus `natural`, `warm`, `cinematic`, and `monochrome` visual styles to the Remotion composition and FFmpeg Termux fallback. Ollama edit plans can select only these validated presets; custom filter/code output is never accepted.
+- Added integration/unit coverage for YouTube Studio transcript grounding, filename fallback, unavailable Ollama, invalid JSON, AI framing selection, actual FFmpeg framing renders, and Remotion render props.
+- Browser checked the Studio route at `http://127.0.0.1:5173/`: UI mounted, Studio controls rendered, and browser console had no errors. There are no source videos in the current app DB, so generation and thumbnail download were correctly disabled during this UI check.
+
+## Current Changes
+- Studio generation depends on a loaded/verified Ollama model and uses its streaming generation interface.
+- Remotion exports and Android/Termux FFmpeg fallback receive the same framing/style choices.
+- Local .env model location was removed; Whisper provider-managed download work from the previous section is retained.
+
+## Issues / Bugs
+- This is not yet a complete port of all OpenShorts features. AI UGC generation depends on fal.ai/video-generation and ElevenLabs services; social posting requires an Upload-Post account/key; MCP, social analytics/scheduling, and Cloud Autopilot remain unimplemented. No external posting or paid generation keys are configured here, and no third-party call was made.
+- Real Faster-Whisper first-start download/transcription remains unverified because the optional runtime is absent from this environment.
+- Browser Studio screen was verified without a source video. Actual Ollama metadata generation and canvas thumbnail download need a locally stored source video plus a loaded authenticated Ollama model.
+- Frontend production bundle warning remains above 500 kB.
+- Test infrastructure emits existing Starlette/httpx and SQLite ResourceWarnings.
+
+## Files Modified
+- `.env.example`
+- `backend/main.py`
+- `backend/services.py`
+- `backend/providers/faster_whisper_provider.py`
+- `frontend/src/App.tsx`
+- `frontend/src/YouTubeStudio.tsx` (new)
+- `frontend/src/RemotionEditor.tsx`
+- `frontend/src/remotion/ClipComposition.tsx`
+- `frontend/src/style.css`
+- `frontend/src/locales/en/translation.json`
+- `frontend/src/locales/id/translation.json`
+- `setup.sh`
+- `tests/test_ai_edit_plan.py`
+- `tests/test_faster_whisper_provider.py` (new)
+- `tests/test_remote_ollama_catalog.py`
+- `tests/test_render_pipeline.py`
+- `tests/test_transcription_auto_select.py`
+- `tests/test_youtube_studio.py` (new)
+- `SESSION.md`
+
+## Next Steps
+- Run final full suite and frontend build after the framing changes; confirm all FFmpeg presets render playable output and restore generated TypeScript build metadata.
+- Use the actual loaded authenticated Ollama provider and a local source video to verify metadata generation and thumbnail download end to end when available.
+- Continue with locally compatible OpenShorts features (such as caption styling, transcript translation, and agent-access API/MCP). For social posting/analytics and AI actor generation, implement only with explicit configured integrations and report external-key blockers honestly.
+
+## Important Decisions
+- Preserve the user requirement that Ollama remains the only general AI provider; Faster-Whisper remains the only special-purpose speech provider.
+- Port compatible product behavior into existing FastAPI/React/Remotion workflows rather than importing OpenShorts' hosted Cloud/billing architecture or adding duplicate provider stacks.
+- Keep all thumbnail data processing in the browser for the new local Studio composer; no source video is uploaded to a thumbnail service.
+- Continue using fixed validated enums for generated frame/effect plans so Ollama cannot inject executable filters or code.
+
+## Last Updated
+2026-12-25 23:43 WIB
+
+## Current Status
+Whisper provider-owned download, YouTube Studio, and validated framing/effect presets are implemented. OpenShorts integration remains partial: its hosted/paid and external-account capabilities have not been ported. Browser verified Studio at desktop and 390px mobile widths without horizontal overflow; browser console had no errors.
+
+## Current Task
+Continue staged OpenShorts integration while keeping LOCAL-CLIP-AI's Ollama-only AI model and Faster-Whisper exception. Prioritize locally runnable features, then add external integrations only as explicit configured features.
+
+## Completed
+- Added vertical crop, blurred-fill, and contain framing modes plus natural, warm, cinematic, and monochrome styles in both Remotion and the Termux FFmpeg fallback.
+- Ollama edit plans may select the validated framing/style values; unsupported values are rejected or normalized to supported defaults. Actual FFmpeg tests render all three framing modes to 720x1280 H.264 outputs.
+- Final full backend suite after these changes: 42 tests passed. Compileall, setup shell syntax, and scoped diff checks passed. Frontend production build passed (2,010 modules; existing >500 kB chunk warning).
+- Browser verified Studio page labels, 780px and 390px layout widths, and no console errors. Studio generation and thumbnail actions stayed disabled because the app had no source video.
+
+## Current Changes
+- Render presets are part of AI edit plans, editor controls, Remotion props, and FFmpeg fallback.
+- YouTube Studio route and provider-managed Whisper download remain as documented above.
+
+## Issues / Bugs
+- OpenShorts is not fully integrated yet. AI UGC video generation, voice dubbing, social posting/scheduling/analytics, MCP agent tools, hosted gallery, and cloud Autopilot remain outstanding. Several rely on fal.ai, ElevenLabs, Upload-Post accounts or OpenShorts Cloud infrastructure; actual calls/credentials are not configured here.
+- Automatic face/speaker tracking is not implemented; the framing choices currently are safe manual/AI-selected presets.
+- Actual authenticated Ollama Studio generation and thumbnail export require a local video and model session and were not run in this check.
+- Faster-Whisper runtime/model download was not exercised on this Termux environment.
+- Build output still warns about a >500 kB JS chunk; the TypeScript build metadata file produced by the build was restored.
+
+## Files Modified
+- `.env.example`
+- `backend/main.py`
+- `backend/services.py`
+- `backend/providers/faster_whisper_provider.py`
+- `frontend/src/App.tsx`
+- `frontend/src/YouTubeStudio.tsx`
+- `frontend/src/RemotionEditor.tsx`
+- `frontend/src/remotion/ClipComposition.tsx`
+- `frontend/src/style.css`
+- `frontend/src/locales/en/translation.json`
+- `frontend/src/locales/id/translation.json`
+- `setup.sh`
+- `tests/test_ai_edit_plan.py`
+- `tests/test_faster_whisper_provider.py`
+- `tests/test_remote_ollama_catalog.py`
+- `tests/test_render_pipeline.py`
+- `tests/test_transcription_auto_select.py`
+- `tests/test_youtube_studio.py`
+- `SESSION.md`
+
+## Next Steps
+- Continue integrating other OpenShorts workflows that can run inside the existing local app, then test each route and UI flow individually.
+- For external features, define server-side configuration and test only setup/error behavior until the user configures the relevant account credentials; never claim real posting or generated media without a verified response.
+- Verify actual first-start Whisper cache download and Studio generation on a supported runtime with a local video and authenticated Ollama session.
+
+## Important Decisions
+- No OpenShorts hosted billing, multi-tenant account system, or cloud Autopilot was copied into this local project.
+- External API credentials remain server-side; no external posting or paid generation was attempted.
+- Termux's FFmpeg fallback must honor the same validated framing and visual style options as Remotion.
+
+## Last Updated
+2026-12-25 23:52 WIB
+
+
+## Current Status
+PyTorch Whisper, Ollama-backed AI UGC script planning, and scheduled render jobs with processing event logs are implemented in the existing app. Backend tests and the frontend production build pass. The current Termux runtime does not have PyTorch or `openai-whisper`, so real model download/transcription is blocked pending compatible runtime packages.
+
+## Current Task
+Integrate locally runnable OpenShorts-style video workflows while retaining the existing FastAPI, Ollama proxy, and Remotion editor architecture.
+
+## Completed
+- Replaced Faster-Whisper with the OpenAI Whisper Python package backed by PyTorch. Model size is automatically selected from `WHISPER_MODEL_SIZE`, downloaded by the provider into its managed cache on startup, and exposed as a virtual model in the model hub; no local model-path environment setting is required.
+- Added AI UGC script/storyboard generation through the active Ollama streaming provider, validation of returned JSON and scene timestamps, and an interface to apply the storyboard to a local clip in the Remotion editor.
+- Added render scheduling and persisted job event logs, plus a queue UI to review processing events and completed outputs.
+- Browser checked the Queue and AI UGC views at desktop/mobile widths; API connected and browser error console clear after backend startup.
+- Full backend test suite: 47 passed. Python compilation, shell syntax checks, locale JSON parsing, and `git diff --check` passed. Frontend production build passed (2,012 modules; bundle-size warning remains).
+
+## Current Changes
+- Whisper provider and model discovery now target PyTorch/openai-whisper instead of Faster-Whisper.
+- Scheduler stores render configuration and dispatches due jobs while the application runs; job transitions are queryable as processing logs.
+- AI UGC creates an editable script/storyboard from product brief and optionally selected local footage.
+
+## Issues / Bugs
+- Runtime check reports both `torch` and `whisper` unavailable in this Termux environment. Real model download and audio transcription were not run; installation compatibility for this platform is unresolved.
+- Actual Ollama inference was not run during this verification because an authenticated provider session was unavailable. UGC behavior was tested with a controlled provider response and invalid-response cases.
+- Scheduler runs only while the application is running and currently schedules render jobs; social publishing/autoposting and full OpenShorts hosted/paid integrations are not implemented.
+- AI UGC currently creates scripts and scene timing, not generated AI actors, voice dubbing, or synthetic video.
+- Existing warnings remain: frontend output has a >500 kB JS chunk warning, and tests emit Starlette/httpx and SQLite ResourceWarnings.
+
+## Files Modified
+- `backend/main.py`
+- `backend/model_discovery.py`
+- `backend/providers/registry.py`
+- `backend/providers/faster_whisper_provider.py` (removed)
+- `backend/providers/torch_whisper_provider.py` (new)
+- `backend/services.py`
+- `frontend/src/App.tsx`
+- `frontend/src/QueuePage.tsx` (new)
+- `frontend/src/UGCStudio.tsx` (new)
+- `frontend/src/locales/en/translation.json`
+- `frontend/src/locales/id/translation.json`
+- `frontend/src/style.css`
+- `requirements-ai.txt`
+- `scripts/start.sh`
+- `setup.sh`
+- `tests/test_model_discovery.py`
+- `tests/test_torch_whisper_provider.py` (new)
+- `tests/test_ugc_scheduler_logs.py` (new)
+- `SESSION.md`
+
+## Next Steps
+- Install and verify compatible PyTorch plus openai-whisper packages on the target runtime, then test first-start model download and transcription with an actual audio file.
+- Test AI UGC against the authenticated Ollama proxy when a provider session is configured; then test the saved storyboard/edit workflow on a real local source clip.
+- Exercise a real scheduled Remotion/FFmpeg render through the running app and verify the MP4 playback.
+- Consider splitting the frontend production bundle to address the size warning.
+
+## Important Decisions
+- Whisper runs through Python's PyTorch-backed `openai-whisper` provider; model weights are provider-managed and downloaded on first application startup.
+- Ollama remains the only general-purpose AI provider and continues to be accessed through the configured authenticated proxy from the backend.
+- Scheduling is local render orchestration in the existing job system; it is not a social-media publication scheduler.
+- Generated UGC output must pass schema/timing validation before being presented or applied to a Remotion edit.
+
+## Last Updated
+2026-12-26 00:31 WIB

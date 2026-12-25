@@ -7,7 +7,7 @@ from pathlib import Path
 def _has_any(p:Path,names):return any((p/n).is_file() for n in names)
 def _provider_available(name):
  if name=='Ollama':return bool(os.getenv('OLLAMA_MODEL','').strip())
- if name=='Faster-Whisper':return _spec('faster_whisper')
+ if name=='Whisper (PyTorch)':return _spec('whisper') and _spec('torch')
  return False
 def _spec(name):
  if not name:return False
@@ -59,7 +59,7 @@ def discover_models(root:Path)->list[dict]:
   hf_marker=config_path.is_file() or _has_any(directory,['tokenizer.json','tokenizer_config.json','generation_config.json'])
   whisper= (directory/'model.bin').is_file() and (directory/'model.bin').stat().st_size>0 and config_path.is_file() and _has_any(directory,['tokenizer.json','vocabulary.json']) and ((directory/'preprocessor_config.json').is_file() or str(config.get('model_type','')).lower()=='whisper')
   if whisper:
-   complete=True;providers=['Faster-Whisper'] if _provider_available('Faster-Whisper') else [];fmt='CTranslate2';classification='Speech Recognition';reason=None if providers else 'faster-whisper package is not installed'
+   complete=True;providers=['Whisper (PyTorch)'] if _provider_available('Whisper (PyTorch)') else [];fmt='PyTorch Whisper';classification='Speech Recognition';reason=None if providers else 'PyTorch Whisper runtime is not installed'
   elif hf_marker:
    tokenizer=_has_any(directory,['tokenizer.json','tokenizer_config.json','tokenizer.model','vocab.json','spiece.model'])
    complete=bool(config_path.is_file() and model_weights and tokenizer and not meta_error)
