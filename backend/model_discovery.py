@@ -6,8 +6,9 @@ from pathlib import Path
 
 def _has_any(p:Path,names):return any((p/n).is_file() for n in names)
 def _provider_available(name):
- if name=='llama.cpp':return _spec('llama_cpp')
- return _spec({'Transformers':'transformers','PyTorch':'torch','Faster-Whisper':'faster_whisper'}.get(name,''))
+ if name=='Ollama':return bool(os.getenv('OLLAMA_MODEL','').strip())
+ if name=='Faster-Whisper':return _spec('faster_whisper')
+ return False
 def _spec(name):
  if not name:return False
  try:return find_spec(name) is not None
@@ -41,8 +42,8 @@ def discover_models(root:Path)->list[dict]:
    for model_file in ggufs:
     key=str(model_file.resolve())
     if key in seen:continue
-    seen.add(key);available=_provider_available('llama.cpp') and model_file.stat().st_size>0
-    records.append({'name':model_file.stem,'path':key,'format':'GGUF','model_type':'GGUF','classification':'GGUF','size_bytes':model_file.stat().st_size,'metadata':{},'complete':True,'status':'installed' if available else 'unsupported','providers':['llama.cpp'] if available else [],'reason':None if available else 'llama.cpp runtime is not installed'})
+    seen.add(key)
+    records.append({'name':model_file.stem,'path':key,'format':'GGUF','model_type':'GGUF','classification':'LLM','size_bytes':model_file.stat().st_size,'metadata':{},'complete':True,'status':'unsupported','providers':[],'reason':'GGUF requires a local runner; configured Ollama models are listed separately'})
   config_path=directory/'config.json';config={};meta_error=None
   if config_path.is_file():
    try:config=json.loads(config_path.read_text(encoding='utf8'))
@@ -57,22 +58,16 @@ def discover_models(root:Path)->list[dict]:
     except (OSError,UnicodeError,json.JSONDecodeError,AttributeError):pass
   hf_marker=config_path.is_file() or _has_any(directory,['tokenizer.json','tokenizer_config.json','generation_config.json'])
   whisper= (directory/'model.bin').is_file() and (directory/'model.bin').stat().st_size>0 and config_path.is_file() and _has_any(directory,['tokenizer.json','vocabulary.json']) and ((directory/'preprocessor_config.json').is_file() or str(config.get('model_type','')).lower()=='whisper')
-  native=any(f.suffix in ('.pt','.pth') for f in files) and (directory/'local_clip_model.py').is_file()
   if whisper:
    complete=True;providers=['Faster-Whisper'] if _provider_available('Faster-Whisper') else [];fmt='CTranslate2';classification='Speech Recognition';reason=None if providers else 'faster-whisper package is not installed'
-  elif native and not _has_any(directory,['model.safetensors','pytorch_model.bin']):
-   complete=True;providers=['PyTorch'] if _provider_available('PyTorch') else [];fmt='PyTorch';classification='Text Generation';reason=None if providers else 'PyTorch package is not installed'
   elif hf_marker:
    tokenizer=_has_any(directory,['tokenizer.json','tokenizer_config.json','tokenizer.model','vocab.json','spiece.model'])
    complete=bool(config_path.is_file() and model_weights and tokenizer and not meta_error)
+   classification=_classification(config)
    providers=[]
-   if complete and _provider_available('Transformers'):providers.append('Transformers')
-   if complete and native and _provider_available('PyTorch'):providers.append('PyTorch')
-   fmt='Transformers';classification=_classification(config);reason=meta_error or (None if complete and providers else ('Required config, tokenizer, or weights are missing' if not complete else 'No compatible provider runtime is installed'))
-  elif native:
-   complete=True;providers=['PyTorch'] if _provider_available('PyTorch') else [];fmt='PyTorch';classification='Text Generation';reason=None if providers else 'PyTorch package is not installed'
+   fmt='Transformers';classification=_classification(config);reason=meta_error or ('Required config, tokenizer, or weights are missing' if not complete else 'Local Transformers inference is not enabled; use the configured Ollama model entry')
   elif any(f.suffix.lower() in ('.pt','.pth') for f in files) and not hf_marker:
-   complete=False;providers=[];fmt='PyTorch';classification='Unknown';reason='A .pt/.pth checkpoint needs a compatible local_clip_model.py implementation and architecture; arbitrary checkpoints cannot be loaded as standalone LLMs'
+   complete=False;providers=[];fmt='Checkpoint';classification='Unknown';reason='Raw .pt/.pth checkpoints are not supported by the available providers'
   else:continue
   key=str(directory.resolve())
   if key in seen:continue

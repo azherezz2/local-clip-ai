@@ -9,17 +9,17 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
-    "@remotion/cli": "^4.0.287",
-    "@remotion/media": "^4.0.287",
-    "@remotion/player": "^4.0.287",
-    "@remotion/renderer": "^4.0.287",
+    "@remotion/cli": "4.0.551",
+    "@remotion/media": "4.0.551",
+    "@remotion/player": "4.0.551",
+    "@remotion/renderer": "4.0.551",
     "framer-motion": "^12.6.2",
     "i18next": "^24.2.3",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-i18next": "^15.4.1",
-    "remotion": "^4.0.287"
+    "remotion": "4.0.551"
   },
   "devDependencies": {
     "@types/react": "^18.3.18",

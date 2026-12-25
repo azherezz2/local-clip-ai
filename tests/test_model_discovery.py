@@ -9,8 +9,10 @@ class DiscoveryTests(unittest.TestCase):
  def test_nested_transformers_and_metadata(self):
   d=self.root/'nested'/'qwen';self.write(d,'config.json',json.dumps({'model_type':'qwen2','architectures':['Qwen2ForCausalLM'],'hidden_size':2048,'num_hidden_layers':24,'torch_dtype':'bfloat16'}).encode());self.write(d,'tokenizer.json');self.write(d,'model.safetensors')
   found=discover_models(self.root);self.assertEqual(len(found),1);m=found[0];self.assertEqual(m['classification'],'LLM');self.assertTrue(m['complete']);self.assertEqual(m['metadata']['hidden_size'],2048);self.assertIn(m['status'],('installed','unsupported'))
- def test_gguf_is_never_transformers(self):
-  self.write(self.root/'gguf','local-model.gguf',b'GGUF'+b'x'*16);m=discover_models(self.root)[0];self.assertEqual(m['format'],'GGUF');self.assertEqual(m['providers'],[] if m['status']=='unsupported' else ['llama.cpp']);self.assertNotIn('Transformers',m['providers'])
+ def test_gguf_is_not_mislabeled_as_remote_ollama_model(self):
+  self.write(self.root/'gguf','local-model.gguf',b'GGUF'+b'x'*16)
+  m=discover_models(self.root)[0]
+  self.assertEqual(m['format'],'GGUF');self.assertEqual(m['providers'],[]);self.assertEqual(m['status'],'unsupported')
  def test_incomplete_transformers_detected(self):
   d=self.root/'partial';self.write(d,'config.json',b'{"model_type":"llama"}');self.write(d,'tokenizer.json');m=discover_models(self.root)[0];self.assertFalse(m['complete']);self.assertEqual(m['status'],'incomplete')
  def test_faster_whisper_directory(self):

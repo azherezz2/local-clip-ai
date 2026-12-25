@@ -1,23 +1,25 @@
-"""Runtime provider discovery and explicit environment selection."""
+"""Provider discovery for Ollama generation and Faster-Whisper transcription."""
 import os
 from importlib.util import find_spec
-from pathlib import Path
-AI_PROVIDER=os.getenv('AI_PROVIDER','transformers_js').strip().lower()
-SUPPORTED={'transformers_js','pytorch'}
+AI_PROVIDER=os.getenv('AI_PROVIDER','ollama').strip().lower()
+SUPPORTED={'ollama'}
+OLLAMA_CONNECTION_VERIFIED=False
+def mark_ollama_verified(value:bool):
+ global OLLAMA_CONNECTION_VERIFIED
+ OLLAMA_CONNECTION_VERIFIED=bool(value)
 def validate_provider(name=None):
  name=(name or AI_PROVIDER).strip().lower()
- if name not in SUPPORTED:raise ValueError(f'Invalid AI_PROVIDER {name!r}; choose transformers_js or pytorch')
+ if name not in SUPPORTED:raise ValueError(f'Invalid AI_PROVIDER {name!r}; choose ollama')
  return name
 def provider_availability():
- try: node=bool(find_spec('httpx'))
- except Exception:node=False
- result={'transformers_js':{'available':node,'selected':AI_PROVIDER=='transformers_js','runtime_url':os.getenv('TRANSFORMERS_RUNTIME_URL','http://127.0.0.1:8001'),'note':'Separate Node.js Transformers.js runtime; requires runtime health check'},'pytorch':{'available':find_spec('torch') is not None and find_spec('transformers') is not None,'selected':AI_PROVIDER=='pytorch','note':'Requires torch and transformers Python packages'}}
- for name in ('faster_whisper','llama_cpp'):
-  result[name]={'available':find_spec(name) is not None,'selected':False,'note':'Separate media/model provider'}
+ configured=bool(os.getenv('OLLAMA_MODEL','').strip() and os.getenv('OLLAMA_API_URL','').strip() and os.getenv('OLLAMA_API_KEY','').strip())
+ verified=configured and OLLAMA_CONNECTION_VERIFIED
+ state='proxy connection verified' if verified else 'proxy connection not verified'
+ result={'ollama':{'available':verified,'configured':configured,'connection_verified':verified,'selected':True,'runtime_url':os.getenv('OLLAMA_API_URL',''),'note':f"Model: {os.getenv('OLLAMA_MODEL','not configured')}; {state}; API key {'configured' if os.getenv('OLLAMA_API_KEY','').strip() else 'missing'}"}}
+ result['faster_whisper']={'available':find_spec('faster_whisper') is not None,'selected':False,'note':'Used only to load and transcribe Faster-Whisper models'}
  return result
 
 # Compatibility metadata consumed by the existing Model Hub/API.
 PROVIDERS={
- 'transformers_js':{'package':'@huggingface/transformers','class':'Transformers.js Node runtime','available':True,'note':'Requires the separate local Node runtime health check.'},
- 'pytorch':{'package':'torch + transformers','class':'Transformers/PyTorch','available':find_spec('torch') is not None and find_spec('transformers') is not None,'note':'Python local model runtime.'},
+ 'ollama':{'package':'Ollama API proxy','class':'Ollama','available':False,'configured':bool(os.getenv('OLLAMA_MODEL','').strip() and os.getenv('OLLAMA_API_URL','').strip() and os.getenv('OLLAMA_API_KEY','').strip()),'note':'Configured through OLLAMA_MODEL, OLLAMA_API_URL, and OLLAMA_API_KEY.'},
 }

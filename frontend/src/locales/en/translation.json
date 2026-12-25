@@ -52,6 +52,7 @@
   "health": "Service health",
   "connection": "API connection",
   "available": "Available",
+  "configured": "Configured",
   "failed": "Failed",
   "queued": "Queued",
   "running": "Running",

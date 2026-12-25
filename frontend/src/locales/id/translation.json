@@ -52,6 +52,7 @@
   "health": "Kesehatan layanan",
   "connection": "Koneksi API",
   "available": "Tersedia",
+  "configured": "Dikonfigurasi",
   "failed": "Gagal",
   "queued": "Antrean",
   "running": "Berjalan",
