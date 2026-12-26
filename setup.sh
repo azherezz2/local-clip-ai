@@ -45,5 +45,5 @@ if ! "$VENV_PYTHON" -m pip install -r requirements-ai.txt; then
   fail "requirements-ai.txt could not be installed. PyTorch and OpenAI Whisper need compatible Python wheels for this platform; transcription and provider-managed model download require that runtime."
 fi
 
-say "Setup complete. PyTorch Whisper will download '$WHISPER_MODEL_SIZE' into its provider cache on first app startup."
-say "The app reads OLLAMA_API_URL and OLLAMA_API_KEY on the backend; this script does not print or modify either value."
+say "Setup complete. Open Model Hub and click Download model to fetch Whisper '$WHISPER_MODEL_SIZE' onto the server when you are ready."
+say "The backend calls OLLAMA_API_URL/api/chat directly and sends OLLAMA_API_KEY as a bearer token when configured."

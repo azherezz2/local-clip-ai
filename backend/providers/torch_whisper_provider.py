@@ -1,4 +1,7 @@
 """OpenAI Whisper speech recognition through the PyTorch Python package."""
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
 
 
 class TorchWhisperProvider:
@@ -10,9 +13,15 @@ class TorchWhisperProvider:
         import whisper
         if model_size not in whisper._MODELS:
             raise ValueError(f'Unsupported Whisper model size: {model_size}')
-        import os
         cache_root=os.path.join(os.path.expanduser('~'),'.cache','whisper')
         return str(whisper._download(whisper._MODELS[model_size],cache_root,in_memory=False))
+
+    def is_downloaded(self, model_size='small'):
+        import whisper
+        if model_size not in whisper._MODELS:
+            raise ValueError(f'Unsupported Whisper model size: {model_size}')
+        filename=os.path.basename(urlsplit(whisper._MODELS[model_size]).path)
+        return Path(os.path.expanduser('~'),'.cache','whisper',filename).is_file()
 
     def load_model(self, model_size='small', device='cpu'):
         import whisper

@@ -41,6 +41,8 @@
   "scan": "Pindai",
   "load": "Muat model",
   "unload": "Lepas model",
+  "downloadModel": "Unduh model",
+  "downloadingModel": "Unduhan berjalan…",
   "provider": "Provider",
   "noJobs": "Belum ada tugas render",
   "generatorTitle": "Pembuat klip",

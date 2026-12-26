@@ -729,3 +729,108 @@ Debug the live KiosPanel deployment against the uploaded test video and fix repr
 
 ## Last Updated
 2026-12-26 00:38 WIB
+
+
+## Current Status
+Ollama now uses the configured server URL directly with native `/api/chat`; `OLLAMA_API_KEY` is optional and sent as a Bearer header when set. Whisper no longer downloads during app startup. Model Hub exposes a queued manual download action, and transcription requires the cached checkpoint. Full backend tests and frontend build pass. Real Whisper download remains unverified in Termux because PyTorch/Whisper are absent.
+
+## Current Task
+Use direct native Ollama connectivity and make Whisper checkpoint download an explicit Model Hub action before transcription.
+
+## Completed
+- Removed proxy-specific wording and API-key-required gating. Direct Ollama URL plus model is sufficient; optional configured key is sent as `Authorization: Bearer ...`; native response reads `message.content`.
+- Removed automatic Whisper startup download. Model discovery checks the provider-managed checkpoint cache and shows configured/downloaded/downloading state.
+- Added `/api/models/{id}/download`, deduplicated background download jobs, visible progress through job state, and an explicit Model Hub Download button. Loading/transcription are rejected until the user downloads the model.
+- Added tests for direct Ollama requests with and without bearer auth, Whisper cache state, explicit download queueing, duplicate clicks, and transcription gating.
+- Full backend suite: 54 passed. Frontend production build passed (2,012 modules; bundle-size warning remains). Python compilation, shell syntax, locale JSON, and `git diff --check` passed.
+
+## Current Changes
+- Ollama auth remains server-side and optional, preserving the provided Bearer request format when a key is configured.
+- Whisper cache is only populated after user action; background job events report completion/failure without logging download URLs or credentials.
+
+## Issues / Bugs
+- The current Termux environment has no `torch` or `whisper` runtime, so actual checkpoint download and transcription were not run.
+- KiosPanel deployment verification is still blocked by its maintenance HTTP 503 state from the prior session; these changes have not been verified on the deployed server.
+- The frontend bundle still exceeds the 500 kB warning threshold; existing test ResourceWarnings remain.
+
+## Files Modified
+- `.env.example`
+- `backend/main.py`
+- `backend/providers/ollama_provider.py`
+- `backend/providers/registry.py`
+- `backend/providers/torch_whisper_provider.py`
+- `frontend/src/App.tsx`
+- `frontend/src/locales/en/translation.json`
+- `frontend/src/locales/id/translation.json`
+- `setup.sh`
+- `tests/test_ollama_provider.py`
+- `tests/test_remote_ollama_catalog.py`
+- `tests/test_services.py`
+- `tests/test_torch_whisper_provider.py`
+- `tests/test_transcription_auto_select.py`
+- `SESSION.md`
+
+## Next Steps
+- Redeploy to KiosPanel and verify native direct Ollama auth and response parsing with the configured server URL.
+- Install compatible PyTorch/openai-whisper requirements there, click Download model in Model Hub, then verify the transcription route.
+- Confirm no checkpoint download happens on startup and cache survives server restart.
+
+## Important Decisions
+- The application calls the configured Ollama server directly using its native chat API; bearer auth is optional for local or secured servers.
+- Whisper model weights are opt-in: the first user-triggered download is stored in the Whisper provider cache and reused after restart.
+- Model loading is a separate action after download so a large checkpoint is not loaded into RAM just to fetch it.
+
+## Last Updated
+2026-12-26 10:41 WIB
+
+
+## Current Status
+Ollama uses the configured server URL directly with its native `/api/chat` API and optional Bearer auth from `OLLAMA_API_KEY`. Whisper weights are downloaded only after clicking Download model in Model Hub; startup no longer starts an automatic download. Backend suite and frontend build pass. Real Whisper download remains unavailable in this Termux runtime because Torch and Whisper are not installed.
+
+## Current Task
+Switch Ollama from proxy-required configuration to direct native API access and make Whisper model download user-triggered.
+
+## Completed
+- Direct Ollama base URL plus model now marks the provider configured without requiring a key. If `OLLAMA_API_KEY` is set, the backend sends it as a Bearer token. The adapter continues to post native Ollama chat payloads and parse `message.content`.
+- Removed startup Whisper downloads. Added provider cache detection, a queued download endpoint, Model Hub download button, duplicate-download protection, startup recovery for interrupted downloads, and a transcription gate until checkpoint download completes.
+- Added tests for direct native Ollama with and without auth, Whisper cache state, download jobs, duplicate requests, and transcription preconditions.
+- Full backend suite: 54 passed. Frontend production build passed (2,012 modules; existing bundle-size warning). Compilation, shell syntax, locale JSON, and diff checks passed.
+
+## Current Changes
+- `.env.example` now describes direct Ollama API usage with optional bearer auth.
+- Whisper download runs in a background job after a deliberate user click and reuses the server-managed cache across restarts.
+
+## Issues / Bugs
+- Actual Whisper download/transcription is not tested here because this Termux environment lacks `torch` and `whisper`.
+- KiosPanel still needs redeployment and a fresh test; its last observed state was HTTP 503 maintenance.
+- Existing frontend bundle-size and SQLite ResourceWarnings remain.
+
+## Files Modified
+- `.env.example`
+- `backend/main.py`
+- `backend/providers/ollama_provider.py`
+- `backend/providers/registry.py`
+- `backend/providers/torch_whisper_provider.py`
+- `frontend/src/App.tsx`
+- `frontend/src/locales/en/translation.json`
+- `frontend/src/locales/id/translation.json`
+- `setup.sh`
+- `tests/test_ollama_provider.py`
+- `tests/test_remote_ollama_catalog.py`
+- `tests/test_services.py`
+- `tests/test_torch_whisper_provider.py`
+- `tests/test_transcription_auto_select.py`
+- `SESSION.md`
+
+## Next Steps
+- Redeploy and verify direct Ollama auth/inference in KiosPanel.
+- Verify Model Hub download completes, survives restart, and enables transcription on KiosPanel.
+- Install a compatible PyTorch Whisper runtime in Termux before attempting real local checkpoint download.
+
+## Important Decisions
+- The application directly contacts the configured Ollama server at `/api/chat`; an optional Bearer credential is included only if configured.
+- Whisper downloads are explicit and separate from loading the model into RAM.
+- Interrupted `downloading` status is reset on process start so users can retry.
+
+## Last Updated
+2026-12-26 10:43 WIB

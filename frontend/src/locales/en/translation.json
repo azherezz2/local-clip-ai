@@ -41,6 +41,8 @@
   "scan": "Scan",
   "load": "Load model",
   "unload": "Unload model",
+  "downloadModel": "Download model",
+  "downloadingModel": "Download running…",
   "provider": "Provider",
   "noJobs": "No render jobs yet",
   "generatorTitle": "Clip generator",

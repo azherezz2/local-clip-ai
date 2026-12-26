@@ -17,7 +17,7 @@ class ServiceTests(unittest.TestCase):
   self.assertEqual(set(PROVIDERS),{'ollama'});self.assertIn('available',PROVIDERS['ollama'])
  def test_ollama_is_configured_but_not_available_before_remote_probe(self):
   mark_ollama_verified(False)
-  with patch.dict(os.environ,{'OLLAMA_MODEL':'opencoder:latest','OLLAMA_API_URL':'https://proxy.example','OLLAMA_API_KEY':'test-secret'}):
+  with patch.dict(os.environ,{'OLLAMA_MODEL':'opencoder:latest','OLLAMA_API_URL':'http://ollama.example:11434'}):
    provider=provider_availability()['ollama'];self.assertTrue(provider['configured']);self.assertFalse(provider['available']);self.assertFalse(provider['connection_verified'])
  def test_upload_extensions(self):self.assertIn('.mp4',VIDEO_EXTENSIONS);self.assertNotIn('.exe',VIDEO_EXTENSIONS)
 if __name__=='__main__':unittest.main()

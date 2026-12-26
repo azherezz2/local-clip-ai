@@ -14,10 +14,9 @@ class OllamaProvider:
   self.timeout=max(1,int(os.getenv('OLLAMA_TIMEOUT_SECONDS','120')))
   self.loaded=False
   parsed=urlsplit(self.base_url)
-  if parsed.scheme not in ('http','https') or not parsed.netloc:raise RuntimeError('OLLAMA_API_URL must be an HTTP or HTTPS proxy URL')
+  if parsed.scheme not in ('http','https') or not parsed.netloc:raise RuntimeError('OLLAMA_API_URL must be an HTTP or HTTPS Ollama URL')
  def load_model(self,path=None,**options):
   if not self.model:raise RuntimeError('Set OLLAMA_MODEL in .env')
-  if not self.api_key:raise RuntimeError('OLLAMA_API_KEY is required for the authenticated proxy')
   self.loaded=True
   try:
    if not ''.join(self.generate_stream('Reply with exactly: OLLAMA_READY',max_new_tokens=16)).strip():raise RuntimeError('Ollama returned an empty model response')
@@ -43,9 +42,9 @@ class OllamaProvider:
      content=data.get('message',{}).get('content','')
      if content:yield content
   except HTTPError as e:
-   hint=' (check API key and access permissions)' if e.code in (401,403) else ''
+   hint=' (check server access permissions)' if e.code in (401,403) else ''
    status=e.code;e.close()
-   raise RuntimeError(f'Ollama proxy rejected the request with HTTP {status}{hint}') from None
+   raise RuntimeError(f'Ollama server rejected the request with HTTP {status}{hint}') from None
   except (URLError,TimeoutError) as e:
    reason=getattr(e,'reason',None)
    if isinstance(reason,TimeoutError):raise RuntimeError('Ollama API request timed out') from None
@@ -56,9 +55,9 @@ class OllamaProvider:
   try:
    with urlopen(request,timeout=self.timeout) as response:data=json.loads(response.read())
   except HTTPError as e:
-   hint=' (check API key and access permissions)' if e.code in (401,403) else ''
+   hint=' (check server access permissions)' if e.code in (401,403) else ''
    status=e.code;e.close()
-   raise RuntimeError(f'Ollama proxy rejected the request with HTTP {status}{hint}') from None
+   raise RuntimeError(f'Ollama server rejected the request with HTTP {status}{hint}') from None
   except (URLError,TimeoutError) as e:
    reason=getattr(e,'reason',None)
    if isinstance(reason,TimeoutError):raise RuntimeError('Ollama API request timed out') from None

@@ -1,6 +1,8 @@
 import sys
 import types
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from backend.providers.torch_whisper_provider import TorchWhisperProvider
@@ -39,6 +41,16 @@ class TorchWhisperProviderTests(unittest.TestCase):
         with patch.dict(sys.modules, {'whisper': whisper}):
             with self.assertRaisesRegex(ValueError, 'Unsupported Whisper model size'):
                 TorchWhisperProvider().ensure_downloaded('made-up-model')
+
+    def test_download_status_checks_the_provider_managed_cache(self):
+        whisper = types.ModuleType('whisper')
+        whisper._MODELS = {'small': 'https://models.invalid/checksum-small.pt'}
+        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {'whisper': whisper}), patch('os.path.expanduser', return_value=folder):
+            provider = TorchWhisperProvider()
+            self.assertFalse(provider.is_downloaded('small'))
+            checkpoint = Path(folder) / '.cache' / 'whisper' / 'checksum-small.pt'
+            checkpoint.parent.mkdir(parents=True); checkpoint.write_bytes(b'checkpoint')
+            self.assertTrue(provider.is_downloaded('small'))
 
 
 if __name__ == '__main__':

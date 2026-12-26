@@ -102,18 +102,24 @@ def scan_models(root:Path|None=None):
   all_records.extend(discover_models(base))
  ollama_model=os.getenv('OLLAMA_MODEL','').strip()
  if ollama_model:
-  ollama_configured=bool(os.getenv('OLLAMA_API_URL','').strip() and os.getenv('OLLAMA_API_KEY','').strip())
-  all_records.append({'name':ollama_model,'path':f'ollama://{ollama_model}','format':'Ollama API','model_type':'remote','classification':'LLM','size_bytes':0,'metadata':{'provider':'Ollama'},'complete':ollama_configured,'status':'configured' if ollama_configured else 'unsupported','providers':['Ollama'] if ollama_configured else [],'reason':'Remote access and model availability are verified when loaded' if ollama_configured else 'Set OLLAMA_API_URL and OLLAMA_API_KEY for the authenticated proxy'})
+  ollama_configured=bool(os.getenv('OLLAMA_API_URL','').strip())
+  all_records.append({'name':ollama_model,'path':f'ollama://{ollama_model}','format':'Ollama API','model_type':'remote','classification':'LLM','size_bytes':0,'metadata':{'provider':'Ollama'},'complete':ollama_configured,'status':'configured' if ollama_configured else 'unsupported','providers':['Ollama'] if ollama_configured else [],'reason':'Direct native Ollama API; availability is verified when loaded' if ollama_configured else 'Set OLLAMA_API_URL to the Ollama server'})
  whisper_size=os.getenv('WHISPER_MODEL_SIZE','small').strip() or 'small'
  whisper_runtime=provider_availability()['torch_whisper']['available']
- all_records.append({'name':f'Whisper PyTorch {whisper_size}','path':f'torch-whisper://{whisper_size}','format':'PyTorch Whisper','model_type':'remote','classification':'Speech Recognition','size_bytes':0,'metadata':{'provider':'Whisper (PyTorch)','model_size':whisper_size,'download':'automatic'},'complete':True,'status':'configured' if whisper_runtime else 'unsupported','providers':['Whisper (PyTorch)'] if whisper_runtime else [],'reason':'PyTorch Whisper downloads this model on first app startup' if whisper_runtime else 'Install requirements-ai.txt with compatible torch wheels; provider downloads model files on startup'})
+ whisper_downloaded=False
+ if whisper_runtime:
+  try:
+   from backend.providers.torch_whisper_provider import TorchWhisperProvider
+   whisper_downloaded=TorchWhisperProvider().is_downloaded(whisper_size)
+  except Exception:whisper_downloaded=False
+ all_records.append({'name':f'Whisper PyTorch {whisper_size}','path':f'torch-whisper://{whisper_size}','format':'PyTorch Whisper','model_type':'remote','classification':'Speech Recognition','size_bytes':0,'metadata':{'provider':'Whisper (PyTorch)','model_size':whisper_size,'download':'manual'},'complete':whisper_runtime,'status':'unsupported' if not whisper_runtime else 'installed' if whisper_downloaded else 'configured','providers':['Whisper (PyTorch)'] if whisper_runtime else [],'reason':'Model checkpoint is downloaded' if whisper_downloaded else 'Click Download model to fetch the Whisper checkpoint' if whisper_runtime else 'Install requirements.txt with compatible PyTorch and Whisper wheels'})
  changed=False
  with connect() as c:
   live=[]
   for item in all_records:
    live.append(item['path']);mid=str(uuid.uuid5(uuid.NAMESPACE_URL,item['path']))
    old=c.execute('SELECT size_bytes,format,metadata_json,status,providers_json,provider FROM models WHERE path=?',(item['path'],)).fetchone()
-   status='loaded' if old and old['status']=='loaded' else item['status']
+   status='loaded' if old and old['status']=='loaded' else 'downloading' if old and old['status']=='downloading' else item['status']
    provider=old['provider'] if old else (item['providers'][0] if item['providers'] else '')
    if provider not in item['providers']:provider=item['providers'][0] if item['providers'] else ''
    c.execute("INSERT INTO models(id,name,path,format,size_bytes,status,provider,classification,model_type,metadata_json,complete,providers_json,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,format=excluded.format,size_bytes=excluded.size_bytes,status=CASE WHEN models.status='loaded' THEN 'loaded' ELSE excluded.status END,provider=excluded.provider,classification=excluded.classification,model_type=excluded.model_type,metadata_json=excluded.metadata_json,complete=excluded.complete,providers_json=excluded.providers_json,reason=excluded.reason",(mid,item['name'],item['path'],item['format'],item['size_bytes'],status,provider,item['classification'],item['model_type'],json.dumps(item['metadata']),int(item['complete']),json.dumps(item['providers']),item['reason']))
@@ -153,6 +159,45 @@ def model_details(mid:str):
  if not r:raise HTTPException(404,'Model not found')
  if r['provider'] not in ('Ollama','Whisper (PyTorch)') and not Path(r['path']).exists():raise HTTPException(410,'Model directory is no longer available')
  return model_row(r)
+_whisper_download_lock=threading.Lock()
+_whisper_download_jobs={}
+def _run_whisper_download(jid,mid,model_size):
+ try:
+  from backend.providers.torch_whisper_provider import TorchWhisperProvider
+  set_job(jid,status='running',progress=1)
+  path=TorchWhisperProvider().ensure_downloaded(model_size)
+  scan_models()
+  with connect() as c:c.execute("UPDATE models SET status='installed',reason=NULL WHERE id=?",(mid,))
+  set_job(jid,status='complete',progress=100)
+ except Exception as e:
+  with connect() as c:c.execute("UPDATE models SET status='configured',reason=? WHERE id=?",(f'Whisper download failed ({type(e).__name__})',mid))
+  set_job(jid,status='error',progress=0,error=f'Whisper model download failed ({type(e).__name__})')
+ finally:
+  with _whisper_download_lock:_whisper_download_jobs.pop(mid,None)
+@app.post('/api/models/{mid}/download')
+def download_model(mid:str):
+ with connect() as c:row=c.execute('SELECT * FROM models WHERE id=?',(mid,)).fetchone()
+ if not row:raise HTTPException(404,'Model not found')
+ providers=json.loads(row['providers_json'] or '[]')
+ if 'Whisper (PyTorch)' not in providers or not row['path'].startswith('torch-whisper://'):raise HTTPException(422,'Only a configured PyTorch Whisper model can be downloaded here')
+ if not provider_availability()['torch_whisper']['available']:raise HTTPException(503,'Install the PyTorch Whisper runtime before downloading model weights')
+ model_size=row['path'].split('://',1)[-1]
+ from backend.providers.torch_whisper_provider import TorchWhisperProvider
+ provider=TorchWhisperProvider()
+ try:
+  if provider.is_downloaded(model_size):
+   with connect() as c:c.execute("UPDATE models SET status='installed',reason=NULL WHERE id=?",(mid,))
+   return {'status':'installed','model_id':mid}
+ except Exception as e:raise HTTPException(503,f'Whisper runtime could not inspect its model cache ({type(e).__name__})') from None
+ with _whisper_download_lock:
+  current=_whisper_download_jobs.get(mid)
+  if current:return {'id':current,'status':'running'}
+  jid=str(uuid.uuid4());_whisper_download_jobs[mid]=jid
+  with connect() as c:c.execute("UPDATE models SET status='downloading',reason=NULL WHERE id=?",(mid,))
+  with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'model-download','queued',0))
+  set_job(jid,status='queued')
+  _executor.submit(_run_whisper_download,jid,mid,model_size)
+ return {'id':jid,'status':'queued','model_id':mid}
 ACTIVE_PROVIDER=None
 ACTIVE_MODEL_ID=None
 ACTIVE_INFERENCE_TASKS=0
@@ -160,7 +205,7 @@ SELECTED_MODEL_ID=None
 with connect() as c:
  sel=c.execute('SELECT model_id,provider FROM model_selection WHERE singleton=1').fetchone()
  if sel:SELECTED_MODEL_ID=sel['model_id']
- c.execute("UPDATE models SET status=CASE WHEN provider='Ollama' THEN 'configured' WHEN complete=1 AND providers_json!='[]' THEN 'installed' ELSE 'unsupported' END WHERE status IN ('loaded','loading')")
+ c.execute("UPDATE models SET status=CASE WHEN provider='Ollama' OR path LIKE 'torch-whisper://%' THEN 'configured' WHEN complete=1 AND providers_json!='[]' THEN 'installed' ELSE 'unsupported' END WHERE status IN ('loaded','loading','downloading')")
 @app.get('/api/providers')
 def providers():return {'providers':provider_availability()}
 @app.post('/api/models/{mid}/select')
@@ -194,7 +239,9 @@ def load(mid:str,device:str='cpu',dtype:str='auto',context_length:int=2048):
   elif psutil and row['size_bytes'] and row['size_bytes']>psutil.virtual_memory().available*0.85:raise RuntimeError('Model size exceeds 85% of currently available RAM; free memory or choose a smaller model.')
   elif row['provider']=='Whisper (PyTorch)':
    from backend.providers.torch_whisper_provider import TorchWhisperProvider
-   provider=TorchWhisperProvider();provider.load_model(row['path'].split('://',1)[-1],device=device)
+   provider=TorchWhisperProvider();model_size=row['path'].split('://',1)[-1]
+   if not provider.is_downloaded(model_size):raise RuntimeError('Download the Whisper model from Model Hub before loading it')
+   provider.load_model(model_size,device=device)
   else:raise RuntimeError(f"Provider {row['provider']} is unsupported")
   ACTIVE_PROVIDER=provider;ACTIVE_MODEL_ID=mid
   with connect() as c:c.execute("UPDATE models SET status='loaded' WHERE id=?",(mid,))
@@ -251,33 +298,10 @@ def start_model_watch():
   for root in configured_model_roots():root.mkdir(parents=True,exist_ok=True);observer.schedule(handler,str(root),recursive=True)
   observer.daemon=True;observer.start();_model_observer=observer
  except Exception as e:print(f'Filesystem watcher unavailable; periodic scan remains active: {e}')
-_whisper_download_lock=threading.Lock()
-_whisper_download_started=False
-def _download_whisper_model():
- try:
-  from backend.providers.torch_whisper_provider import TorchWhisperProvider
-  model_size=os.getenv('WHISPER_MODEL_SIZE','small').strip() or 'small'
-  TorchWhisperProvider().ensure_downloaded(model_size)
-  logger.info('PyTorch Whisper model %s is available in the provider cache',model_size)
-  try:scan_models()
-  except Exception as e:logger.warning('Model catalog refresh after Whisper download failed (%s)',type(e).__name__)
- except Exception as e:
-  # Downloader exception text can include request URLs or credentials.
-  logger.warning('PyTorch Whisper startup download failed (%s)',type(e).__name__)
-def start_whisper_model_download():
- global _whisper_download_started
- if not provider_availability()['torch_whisper']['available']:return False
- with _whisper_download_lock:
-  if _whisper_download_started:return False
-  _whisper_download_started=True
- thread=threading.Thread(target=_download_whisper_model,name='torch-whisper-model-download',daemon=True)
- thread.start()
- return True
 @app.on_event('startup')
 async def model_discovery_startup():
  try:await asyncio.to_thread(scan_models);start_model_watch()
  except Exception as e:print(f'Initial model discovery failed: {e}')
- start_whisper_model_download()
  asyncio.create_task(_periodic_model_scan())
  asyncio.create_task(_scheduled_job_dispatcher())
 async def _periodic_model_scan():
@@ -514,6 +538,8 @@ def enqueue_transcript(req:TranscriptRequest):
  if not model:raise HTTPException(404,'Whisper model not found')
  if not model['complete'] or 'Whisper (PyTorch)' not in json.loads(model['providers_json'] or '[]'):raise HTTPException(503,'PyTorch Whisper runtime is not ready; install requirements-ai.txt.')
  if not model['path'].startswith('torch-whisper://'):raise HTTPException(410,'Whisper model configuration is no longer available; rescan models.')
+ from backend.providers.torch_whisper_provider import TorchWhisperProvider
+ if not TorchWhisperProvider().is_downloaded(model['path'].split('://',1)[-1]):raise HTTPException(409,'Download the Whisper model from Model Hub before starting transcription.')
  req.model_id=model['id']
  jid=str(uuid.uuid4())
  with connect() as c:c.execute('INSERT INTO jobs(id,kind,status,progress) VALUES(?,?,?,?)',(jid,'transcription','queued',0))

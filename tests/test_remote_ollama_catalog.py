@@ -13,8 +13,8 @@ class RemoteOllamaCatalogTests(unittest.TestCase):
  def test_scan_lists_configured_remote_model_without_local_weights(self):
   with tempfile.TemporaryDirectory() as folder:
    root=Path(folder);database=root/'models.sqlite3';models=root/'empty-models'
-   proxy_env={'OLLAMA_MODEL':'opencoder:latest','OLLAMA_API_URL':'https://proxy.invalid','OLLAMA_API_KEY':'unit-test-secret'}
-   with patch.object(main,'DB',database),patch.object(main,'configured_model_roots',return_value=[models]),patch.dict(os.environ,proxy_env):
+   server_env={'OLLAMA_MODEL':'opencoder:latest','OLLAMA_API_URL':'http://ollama.example:11434'}
+   with patch.object(main,'DB',database),patch.object(main,'configured_model_roots',return_value=[models]),patch.dict(os.environ,server_env):
     with sqlite3.connect(database) as connection:
      connection.execute("CREATE TABLE models(id TEXT PRIMARY KEY,name TEXT,path TEXT UNIQUE,format TEXT,size_bytes INTEGER,status TEXT,provider TEXT,classification TEXT,model_type TEXT,metadata_json TEXT,complete INTEGER,providers_json TEXT,reason TEXT)")
      connection.execute('CREATE TABLE model_selection(singleton INTEGER PRIMARY KEY,model_id TEXT,provider TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
