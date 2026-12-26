@@ -834,3 +834,44 @@ Switch Ollama from proxy-required configuration to direct native API access and 
 
 ## Last Updated
 2026-12-26 10:43 WIB
+
+
+## Current Status
+Live KiosPanel API reports Ollama configured with Bearer auth, but a real model load returned HTTP 403. The running deployment URL is `https://api-ollama.kiospanel.my.id`; the workspace `.env` URL host is `160.19.167.234:10777`, matching the user's curl example. A direct request from this Termux network timed out. Therefore the live request is being rejected at the configured host/auth boundary, and its exact server-side rejection detail is unavailable in the deployed response. Local source now tolerates a key value that already begins with `Bearer ` and safely reports server JSON error details with credentials redacted.
+
+## Current Task
+Verify why KiosPanel's Ollama provider remains unverified after deployment and improve diagnostics without exposing the configured secret.
+
+## Completed
+- Called KiosPanel `/api/health`, `/api/config`, and `/api/providers`: runtime says URL and Bearer credential are configured but connection is unverified.
+- Triggered a real load/probe via `/api/models/{id}/load`: backend reached the configured server and got HTTP 403.
+- Compared only non-secret configuration facts: deployment URL host differs from the workspace `.env` host in the supplied curl example. Checked the workspace key only for presence and Bearer-prefix shape; no key material was printed.
+- Direct native requests now avoid sending `Bearer Bearer ...` if an environment value already contains the prefix. HTTP error JSON details can be surfaced after redacting the configured key and bearer-like strings.
+- Provider unit tests cover raw key, prefixed key, keyless native local endpoint, native chat response, and redaction. Full backend suite: 56 passed; Python compilation and diff checks passed.
+
+## Current Changes
+- `OllamaProvider` preserves optional Bearer auth and now normalizes a prefixed environment value.
+- Remote API error messages include a short sanitized server detail when one is present.
+
+## Issues / Bugs
+- Live KiosPanel still returns HTTP 403 for its configured Ollama URL; the currently deployed backend only returns generic status/access text, so the actual server rejection detail cannot be read from that deployment.
+- KiosPanel's runtime URL differs from the workspace `.env` URL host; KiosPanel environment settings are separate from this local file.
+- Direct network call from this Termux environment timed out; it did not verify or invalidate the local `.env` key.
+- These latest diagnostic code changes have not been redeployed, so the server-side error body improvement is not active in KiosPanel yet.
+
+## Files Modified
+- `backend/providers/ollama_provider.py`
+- `tests/test_ollama_provider.py`
+- `SESSION.md`
+
+## Next Steps
+- Align KiosPanel `OLLAMA_API_URL` with the endpoint host that is intended for this deployment, using only the base URL and keeping `/api/chat` out of the value.
+- Verify the exact key in KiosPanel's environment is the raw key (or redeploy current source, which now accepts either raw key or `Bearer `-prefixed value).
+- After redeploy/restart, load the model again; if it still returns 403, inspect the newly surfaced sanitized server error detail to distinguish invalid key from endpoint/model permission.
+
+## Important Decisions
+- Never expose or print the Ollama key; diagnostics report only presence/prefix shape and scrub server errors.
+- A 403 proves the request reached an HTTP server but does not by itself prove whether the key, URL policy, or model permission caused rejection.
+
+## Last Updated
+2026-12-26 11:01 WIB

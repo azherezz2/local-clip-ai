@@ -1,6 +1,7 @@
 """Ollama chat adapter configured through environment variables."""
 import json
 import os
+import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -28,8 +29,18 @@ class OllamaProvider:
   messages=([{'role':'system','content':system_prompt}] if system_prompt else [])+[{'role':'user','content':prompt}]
   body=json.dumps({'model':self.model,'messages':messages,'stream':stream,'options':{'num_predict':min(4096,max(1,int(max_new_tokens)))}}).encode()
   headers={'Content-Type':'application/json'}
-  if self.api_key:headers['Authorization']=f'Bearer {self.api_key}'
+  if self.api_key:headers['Authorization']=self.api_key if self.api_key.lower().startswith('bearer ') else f'Bearer {self.api_key}'
   return Request(f'{self.base_url}/api/chat',data=body,headers=headers,method='POST')
+ def _http_error_detail(self,error):
+  try:raw=error.read(2048).decode('utf-8','replace').strip()
+  except Exception:raw=''
+  try:
+   payload=json.loads(raw)
+   if isinstance(payload,dict):raw=str(payload.get('error') or payload.get('detail') or '')
+  except (json.JSONDecodeError,TypeError):pass
+  if self.api_key:raw=raw.replace(self.api_key,'[redacted]')
+  raw=re.sub(r'(?i)(bearer\s+)[^\s,;\"}]+',r'\1[redacted]',raw)
+  return raw[:200]
  def generate_stream(self,prompt,max_new_tokens=256,system_prompt=None):
   request=self._request(prompt,max_new_tokens,True,system_prompt)
   try:
@@ -42,8 +53,8 @@ class OllamaProvider:
      content=data.get('message',{}).get('content','')
      if content:yield content
   except HTTPError as e:
-   hint=' (check server access permissions)' if e.code in (401,403) else ''
-   status=e.code;e.close()
+   status=e.code;detail=self._http_error_detail(e);e.close()
+   hint=f': {detail}' if detail else ' (check server access permissions)' if status in (401,403) else ''
    raise RuntimeError(f'Ollama server rejected the request with HTTP {status}{hint}') from None
   except (URLError,TimeoutError) as e:
    reason=getattr(e,'reason',None)
@@ -55,8 +66,8 @@ class OllamaProvider:
   try:
    with urlopen(request,timeout=self.timeout) as response:data=json.loads(response.read())
   except HTTPError as e:
-   hint=' (check server access permissions)' if e.code in (401,403) else ''
-   status=e.code;e.close()
+   status=e.code;detail=self._http_error_detail(e);e.close()
+   hint=f': {detail}' if detail else ' (check server access permissions)' if status in (401,403) else ''
    raise RuntimeError(f'Ollama server rejected the request with HTTP {status}{hint}') from None
   except (URLError,TimeoutError) as e:
    reason=getattr(e,'reason',None)
